@@ -21,7 +21,9 @@
     "check:net": "node scripts/check-net.mjs",
     "check:mp": "node scripts/check-mp.mjs",
     "check:menus": "node scripts/check-menus.mjs",
-    "menus": "node scripts/menu-shots.mjs"
+    "menus": "node scripts/menu-shots.mjs",
+    "app": "vite build && electron .",
+    "dist:win": "vite build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "three": "^0.187.0",
@@ -29,6 +31,40 @@
   },
   "devDependencies": {
     "puppeteer-core": "^26.1.0",
-    "vite": "^8.4.2"
+    "vite": "^8.4.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "main": "electron/main.mjs",
+  "author": "Gio Martins",
+  "build": {
+    "appId": "com.galadss.ninjapunk",
+    "productName": "NinjaPunk",
+    "copyright": "Gio Martins",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "server/**",
+      "src/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "electron/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NinjaPunk",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "artifactName": "NinjaPunk-Setup-${version}.exe"
+    }
   }
 }
