@@ -1,9 +1,13 @@
+import { TOUCH_DEVICE } from '../config.js';
 import { BORDER_NAMES } from '../world/atlas/worldAtlas.js';
 
 // HUD discreto: FPS, chunks e um letreiro com o nome da cidade ao cruzar uma fronteira.
 export class Hud {
   constructor() {
     this.root = document.getElementById('hud');
+    // celular/tablet: o painel de depuração e a lista de teclas cobrem metade da tela; começa
+    // escondido (H num teclado ligado ao celular mostra de novo)
+    if (TOUCH_DEVICE) this.root.classList.add('hidden');
     this.el = document.getElementById('stats');
     this.region = document.getElementById('region');
     this.regionName = this.region.querySelector('.name');
