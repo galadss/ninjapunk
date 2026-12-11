@@ -8,7 +8,9 @@ import { World } from '../src/world/terrain/world.js';
 import { CONFIG } from '../src/config.js';
 import { DEFAULT_RULES, MODES, fixCombo, mapWarning, sanitizeRules } from '../src/game/matchRules.js';
 import { createDirector } from '../src/game/modes/director.js';
+import { CombatSystem } from '../src/game/combat/combat.js';
 import { isStreet, pickSpawn } from '../src/game/modes/spawn.js';
+import { ARENA, arenaFor, outside } from '../src/game/modes/arena.js';
 import { mulberry32 } from '../src/core/prng.js';
 import { ATTR_BUDGET, computeStats, defaultProfile, pointsLeft, sanitizeProfile } from '../src/game/stats.js';
 
@@ -273,10 +275,11 @@ t('peças nos drops: lançamento traz peça, só troca segurando perto', () => {
   assert.ok(dropped.some((b) => p.look[b.part.slot] === b.part.id), 'quem cai larga uma peça dele');
   for (const [slot, list] of Object.entries(PART_LISTS)) assert.equal(list.length, 10, slot);
 });
-t('regras: modos e mapas não prontos voltam ao padrão, trocar de modo traz o limite dele', () => {
+t('regras: modo não pronto volta ao padrão, mapa finito vale, trocar de modo traz o limite dele', () => {
   const r = sanitizeRules({ mode: 'ctf', map: 'small', duration: 999, maxPlayers: 99, scoreLimit: -3 });
   assert.equal(r.mode, 'deathmatch');
-  assert.equal(r.map, 'infinite');
+  assert.equal(r.map, 'small');
+  assert.equal(sanitizeRules({ map: 'lua' }).map, 'infinite', 'mapa desconhecido vira infinito');
   assert.equal(r.duration, DEFAULT_RULES.duration);
   assert.equal(r.maxPlayers, 16);
   assert.equal(r.scoreLimit, MODES.deathmatch.scoreLimit);
@@ -307,7 +310,7 @@ t('nascimento: rua, longe de quem está vivo, perto do grupo', () => {
     assert.ok(d >= 150 && d <= 700, `distância ${Math.round(d)} m`);
   }
   const alone = pickSpawn(world, rng, { fallback: { x: 500, z: 500 } });
-  assert.ok(Math.hypot(alone.x - 500, alone.z - 500) <= 61, 'sozinho, perto de onde estava');
+  assert.ok(Math.hypot(alone.x - 500, alone.z - 500) <= 201 && isStreet(world.sample(alone.x, alone.z)), 'sozinho, numa rua perto de onde estava');
 });
 t('motor de modo: assistência, fim pelo limite, começo espalhado', () => {
   const world = new World(99);
@@ -334,5 +337,35 @@ t('motor de modo: assistência, fim pelo limite, começo espalhado', () => {
   d2.load(JSON.parse(JSON.stringify(d.save())));
   d2.tick(2);
   assert.deepEqual(d2.onKill('w', 'c').assists, ['b'], 'troca de anfitrião mantém o dano recente');
+});
+t('mapa finito: centro perto de uma fronteira, nascimento e caixas dentro da cúpula', () => {
+  const world = new World(4242);
+  assert.equal(arenaFor(world, 4242, { map: 'infinite' }), null);
+  for (const map of ['small', 'medium', 'large']) {
+    const a = arenaFor(world, 4242, { map });
+    assert.ok(a && a.r === { small: 750, medium: 1500, large: 2250 }[map], map);
+    const bd = world.atlas.sample(a.x, a.z).borderDist;
+    assert.ok(bd >= a.r * 0.2 - 1 && bd <= Math.max(a.r * 0.45, a.r * 0.2 + 100) + 1, `${map}: fronteira a ${Math.round(bd)} m do centro`);
+    assert.deepEqual(arenaFor(world, 4242, { map }), a, 'determinístico');
+  }
+  const d = createDirector({ world, seed: 4242, rules: sanitizeRules({ map: 'small' }) });
+  const ar = d.arena;
+  const far = { id: 'x', x: ar.x + 5000, z: ar.z, alive: true };
+  const sp = d.spawnFor('me', [{ id: 'me', x: ar.x + 3000, z: ar.z, alive: false }, far]);
+  assert.ok(outside(ar, sp.x, sp.z) < -ARENA.spawnMargin + 1, 'renasce dentro mesmo com o inimigo fora');
+  const all = d.spawnAll(['a', 'b', 'c', 'd'].map((id) => ({ id, x: 9000, z: 9000, alive: true })));
+  for (const p of all.values()) assert.ok(outside(ar, p.x, p.z) < -ARENA.spawnMargin + 1, 'começo dentro da cúpula');
+  const sd = new SupplyDirector(world, 4242, { scale: CONFIG.worldScale, inside: (x, z) => d.inside(x, z, 10) });
+  for (let i = 0; i < 20; i++) sd.update(1, [{ x: ar.x + ar.r - 100, z: ar.z }]);
+  assert.ok(sd.boxes.size > 0, 'tem caixas perto da borda');
+  for (const b of sd.boxes.values()) assert.ok(outside(ar, b.x, b.z) < 0, 'nenhuma caixa fora');
+  d.setRules(sanitizeRules({ map: 'infinite' }, d.rules));
+  assert.equal(d.arena, null, 'trocar para infinito tira a cúpula');
+});
+t('cúpula corta o tiro no ponto em que cruza', () => {
+  const cross = CombatSystem.prototype._arenaCross.bind({ arena: { x: 0, z: 0, r: 100 } });
+  assert.equal(cross({ x: 90, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 30, true), 10, 'saindo');
+  assert.equal(cross({ x: 110, y: 0, z: 0 }, { x: -1, y: 0, z: 0 }, 30, false), 10, 'entrando');
+  assert.equal(cross({ x: 90, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 5, true), Infinity, 'não chega na borda');
 });
 console.log(`${n} testes ok`);

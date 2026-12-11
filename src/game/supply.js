@@ -39,6 +39,7 @@ export class SupplyDirector {
     this.respawn = opts.respawn ?? 45;
     this.dropEvery = opts.dropEvery ?? [55, 90];
     this.pickRadius = 1.7;
+    this.inside = opts.inside ?? null; // (x, z) => bool: onde pode ter caixa (mapa finito)
     this.boxes = new Map(); // id -> caixa
     this.taken = new Map(); // id de ponto fixo -> instante em que volta
     this.events = [];
@@ -75,6 +76,7 @@ export class SupplyDirector {
       }
       // calçada: perto da borda da pista, fora de canais e da faixa de energia
       if (r.hw < 4 || r.d > r.hw - 0.8 || r.d < r.hw - 4.5 || s.canal > 0.02 || s.energy > 0.02) continue;
+      if (this.inside && !this.inside(x, z)) continue; // mapa finito: só dentro da cúpula
       let t = rng.next();
       let kind = 'ammo';
       for (const [kk, w] of WEIGHTS) {
@@ -135,6 +137,7 @@ export class SupplyDirector {
       const r = 25 + this.rng.next() * 50;
       const x = p.x + Math.cos(a) * r;
       const z = p.z + Math.sin(a) * r;
+      if (this.inside && !this.inside(x, z)) continue;
       const s = this.world.sample(x, z);
       if (s.road.d > s.road.hw - 1 || s.canal > 0.02 || s.energy > 0.02) continue;
       this._add({ id: `d${++this.dropSeq}`, kind: 'drop', x, z, fall: 6, ttl: 120 });

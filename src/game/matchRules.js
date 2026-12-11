@@ -17,9 +17,9 @@ export const MODE_ORDER = ['deathmatch', 'br', 'duos', 'ctf', 'koth'];
 
 // mapas redondos; diâmetro em metros (0 = sem borda). players = faixa sugerida (acima só avisa)
 export const MAPS = {
-  small: { name: 'Pequeno', ready: false, diameter: 1500, players: [2, 8] },
-  medium: { name: 'Médio', ready: false, diameter: 3000, players: [6, 12] },
-  large: { name: 'Grande', ready: false, diameter: 4500, players: [10, 16] },
+  small: { name: 'Pequeno', ready: true, diameter: 1500, players: [2, 8] },
+  medium: { name: 'Médio', ready: true, diameter: 3000, players: [6, 12] },
+  large: { name: 'Grande', ready: true, diameter: 4500, players: [10, 16] },
   infinite: { name: 'Infinito', ready: true, diameter: 0, players: [2, 16] },
 };
 export const MAP_ORDER = ['small', 'medium', 'large', 'infinite'];

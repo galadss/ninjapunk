@@ -16,12 +16,14 @@ export function isStreet(s) {
 }
 
 // um ponto de rua a uma distância entre rMin e rMax de (cx, cz), ou null
-export function streetNear(world, rng, cx, cz, rMin, rMax, tries = 40) {
+// accept(x, z): filtro extra (ex.: dentro da cúpula do mapa finito)
+export function streetNear(world, rng, cx, cz, rMin, rMax, tries = 40, accept = null) {
   for (let i = 0; i < tries; i++) {
     const a = rng.next() * Math.PI * 2;
     const r = rMin + Math.sqrt(rng.next()) * (rMax - rMin);
     const x = cx + Math.cos(a) * r;
     const z = cz + Math.sin(a) * r;
+    if (accept && !accept(x, z)) continue;
     const s = world.sample(x, z);
     if (isStreet(s)) return { x, y: s.h, z };
   }
@@ -45,9 +47,10 @@ export function spawnScore(d, o = SPAWN) {
 
 // others: jogadores vivos que importam (inimigos), { x, z }
 // fallback: onde nascer se ninguém mais estiver no mapa (ex.: o próprio lugar da morte)
-export function pickSpawn(world, rng, { others = [], fallback = { x: 0, z: 0 }, opts = SPAWN } = {}) {
+// accept(x, z): onde pode nascer (mapa finito: dentro da cúpula)
+export function pickSpawn(world, rng, { others = [], fallback = { x: 0, z: 0 }, opts = SPAWN, accept = null } = {}) {
   if (!others.length) {
-    return streetNear(world, rng, fallback.x, fallback.z, 0, 60) ?? { x: fallback.x, y: world.sample(fallback.x, fallback.z).h, z: fallback.z };
+    return streetNear(world, rng, fallback.x, fallback.z, 0, 60, 40, accept) ?? streetNear(world, rng, fallback.x, fallback.z, 0, 200, 80, accept) ?? { x: fallback.x, y: world.sample(fallback.x, fallback.z).h, z: fallback.z };
   }
   let cx = 0;
   let cz = 0;
@@ -59,12 +62,13 @@ export function pickSpawn(world, rng, { others = [], fallback = { x: 0, z: 0 }, 
   cz /= others.length;
   // o grupo pode estar espalhado: busca em volta do centro e em volta de cada um (o centro de dois
   // jogadores muito longe pode cair num lugar ruim)
-  const anchors = [{ x: cx, z: cz }, ...others];
+  // com filtro (mapa finito), o lugar de reserva também é âncora: os inimigos podem estar fora
+  const anchors = [{ x: cx, z: cz }, ...others, ...(accept ? [fallback, fallback] : [])];
   let best = null;
   let bestScore = -Infinity;
   for (let i = 0; i < opts.candidates; i++) {
     const a = anchors[i % anchors.length];
-    const p = streetNear(world, rng, a.x, a.z, opts.ring[0], opts.ring[1], 12);
+    const p = streetNear(world, rng, a.x, a.z, opts.ring[0], opts.ring[1], 12, accept);
     if (!p) continue;
     const sc = spawnScore(minDistTo(p, others), opts);
     if (sc > bestScore) {
@@ -72,18 +76,20 @@ export function pickSpawn(world, rng, { others = [], fallback = { x: 0, z: 0 }, 
       best = p;
     }
   }
-  return best ?? streetNear(world, rng, cx, cz, 0, opts.ring[1], 80) ?? { x: cx, y: world.sample(cx, cz).h, z: cz };
+  if (best) return best;
+  if (accept) return pickSpawn(world, rng, { fallback, opts, accept });
+  return streetNear(world, rng, cx, cz, 0, opts.ring[1], 80) ?? { x: cx, y: world.sample(cx, cz).h, z: cz };
 }
 
 // vários jogadores de uma vez (começo da partida): cada ponto escolhido conta como ocupado para os
 // próximos, então ninguém nasce em cima de ninguém. center = em volta de onde o grupo estava.
-export function spawnGroup(world, rng, ids, center, opts = SPAWN) {
+export function spawnGroup(world, rng, ids, center, opts = SPAWN, accept = null) {
   const out = new Map();
   const taken = [];
   for (const id of ids) {
     const p = taken.length
-      ? pickSpawn(world, rng, { others: taken, opts: { ...opts, ideal: Math.min(opts.ideal, 200), ring: [60, 420] } })
-      : streetNear(world, rng, center.x, center.z, 0, 200) ?? pickSpawn(world, rng, { fallback: center, opts });
+      ? pickSpawn(world, rng, { others: taken, opts: { ...opts, ideal: Math.min(opts.ideal, 200), ring: [60, 420] }, accept })
+      : streetNear(world, rng, center.x, center.z, 0, 200, 40, accept) ?? pickSpawn(world, rng, { fallback: center, opts, accept });
     out.set(id, p);
     taken.push(p);
   }

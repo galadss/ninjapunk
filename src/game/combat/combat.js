@@ -136,6 +136,7 @@ export class CombatSystem {
     this.gUsed = false;
     this.time = 0;
     this.onKill = null;
+    this.arena = null; // mapa finito { x, z, r } (NetGame liga)
     this.net = null; // multiplayer: NetGame (avisa dano/morte da vítima local, atordoamento do aparar)
     this.partNear = null; // peça no chão ao alcance do jogador local (main/NetGame preenchem)
     this.fT = 0;
@@ -857,6 +858,15 @@ export class CombatSystem {
       const p = ps[i];
       p.t += dt;
       const o = p.o;
+      // mapa finito: a cúpula engole o tiro que tenta atravessar (nos dois sentidos)
+      if (this.arena) {
+        const ins = Math.hypot(p.pos.x - this.arena.x, p.pos.z - this.arena.z) <= this.arena.r;
+        if (p.inArena === undefined) p.inArena = ins;
+        else if (ins !== p.inArena) {
+          ps.splice(i, 1);
+          continue;
+        }
+      }
       if (p.t >= p.life) {
         if (p.aoe) this._explode(p, p.pos);
         ps.splice(i, 1);
@@ -881,9 +891,19 @@ export class CombatSystem {
       _p0.copy(p.pos);
       _p1.copy(p.pos).addScaledVector(p.vel, dt);
       _d.subVectors(_p1, _p0);
-      const len = _d.length();
+      let len = _d.length();
       if (len < 1e-6) continue;
       _d.divideScalar(len);
+      // mapa finito: o trecho deste quadro para na cúpula (não acerta ninguém do outro lado)
+      let cut = false;
+      if (this.arena && p.inArena !== undefined) {
+        const t = this._arenaCross(_p0, _d, len, p.inArena);
+        if (t < len) {
+          cut = true;
+          len = Math.max(1e-4, t);
+          _p1.copy(_p0).addScaledVector(_d, len);
+        }
+      }
       let removed = false;
       // lutadores
       for (const a of this.actors) {
@@ -961,12 +981,32 @@ export class CombatSystem {
         ps.splice(i, 1);
         continue;
       }
+      if (cut) {
+        ps.splice(i, 1);
+        continue;
+      }
       p.pos.copy(_p1);
       const vl = p.vel.length();
       _w.copy(p.vel).divideScalar(vl || 1);
       const bl = o.flame ? p.size : Math.min(4, Math.max(p.size * 2.5, vl * 0.022));
       this.fx.bolt(p.pos, _w, bl, p.size, p.color, o.flame ? 1.5 : 3);
     }
+  }
+
+  // distância ao longo do segmento até cruzar a cúpula (no plano XZ), ou Infinity se não cruza
+  _arenaCross(p0, d, len, wasInside) {
+    const a = this.arena;
+    const fx = p0.x - a.x;
+    const fz = p0.z - a.z;
+    const A = d.x * d.x + d.z * d.z;
+    if (A < 1e-9) return Infinity;
+    const B = 2 * (fx * d.x + fz * d.z);
+    const C = fx * fx + fz * fz - a.r * a.r;
+    const disc = B * B - 4 * A * C;
+    if (disc < 0) return Infinity;
+    const q = Math.sqrt(disc);
+    const t = wasInside ? (-B + q) / (2 * A) : (-B - q) / (2 * A); // saindo: raiz de fora; entrando: de dentro
+    return t >= 0 && t <= len ? t : Infinity;
   }
 
   // normal aproximada da parede: testa qual componente da direção, invertida, sai do obstáculo

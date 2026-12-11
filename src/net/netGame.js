@@ -8,6 +8,7 @@ import { PARTS } from '../game/combat/fighter.js';
 import { F, IntentAccumulator, TICK_HZ, packState, unpackState, worldGen } from './protocol.js';
 import { CONFIG } from '../config.js';
 import { MODES } from '../game/matchRules.js';
+import { ARENA, outside } from '../game/modes/arena.js';
 import { sfx } from '../audio/bus.js';
 
 // Multiplayer dentro do jogo: manda o estado do jogador local a 20 Hz, cria um Player + Actor de
@@ -248,7 +249,11 @@ class Remote {
 
 export class NetGame {
   // client: NetClient; me: Actor local; supplyView: desenha as caixas; hud: CombatHud
-  constructor({ client, combat, scene, physics, me, supplyView, hud, gamepad, seedParam, onWorldMismatch, session = null }) {
+  constructor({ client, combat, scene, physics, me, supplyView, hud, gamepad, seedParam, onWorldMismatch, onArena = null, session = null }) {
+    this.onArena = onArena; // mapa finito: main.js liga cúpula, minimapa, chunks, ganchos e tiros
+    this.arena = null;
+    this.arenaT = 0;
+    this.arenaWarnT = 0;
     this.client = client;
     this.session = session; // OnlineSession (p2p.js): quem hospeda e como estamos ligados
     this.combat = combat;
@@ -280,6 +285,55 @@ export class NetGame {
     me.netId = null;
     this._ui();
     this._wire();
+  }
+
+  _setArena(a) {
+    const next = a && [a.x, a.z, a.r].every(Number.isFinite) ? { x: a.x, z: a.z, r: a.r } : null;
+    if (JSON.stringify(next) === JSON.stringify(this.arena)) return;
+    this.arena = next;
+    this.combat.arena = next;
+    this.onArena?.(next);
+  }
+
+  // cúpula: fora dela perde vida (só valendo na partida) e, a 50 m, é empurrado de volta
+  _arenaTick(dt) {
+    const me = this.me;
+    const a = this.arena;
+    if (!a || me.fighter.dead) {
+      this.arenaT = 0;
+      return;
+    }
+    const p = me.player.position;
+    const out = outside(a, p.x, p.z);
+    if (out <= 0) {
+      this.arenaT = 0;
+      return;
+    }
+    if (this.phase !== 'match') return; // aquecendo: a partida começa com todo mundo dentro
+    if (out > ARENA.pushOut) {
+      const dx = (p.x - a.x) / (out + a.r);
+      const dz = (p.z - a.z) / (out + a.r);
+      p.x = a.x + dx * (a.r + ARENA.pushOut);
+      p.z = a.z + dz * (a.r + ARENA.pushOut);
+      const v = me.player.velocity;
+      const radial = v.x * dx + v.z * dz;
+      if (radial > 0) {
+        v.x -= dx * radial * 1.6;
+        v.z -= dz * radial * 1.6;
+      }
+      me.player.cables?.detachAll?.();
+    }
+    this.arenaT += dt;
+    this.arenaWarnT -= dt;
+    if (this.arenaWarnT <= 0) {
+      this.hud.toast('FORA DA CÚPULA · VOLTE PARA A ARENA');
+      this.arenaWarnT = 2.5;
+    }
+    if (this.arenaT >= ARENA.tick) {
+      this.arenaT -= ARENA.tick;
+      const dmg = me.fighter.maxHp * ARENA.dps * ARENA.tick;
+      this.combat._damage(null, me, { dmg, kind: 'dot', parryable: false, quiet: true });
+    }
   }
 
   // o combate pede o ponto ao renascer (uma vez só)
@@ -383,6 +437,7 @@ export class NetGame {
     });
     c.on('room', (m) => {
       this.room = m.room;
+      this._setArena(m.room.arena);
       this._banner();
     });
     c.on('chat', (m) => this.hud.toast(`${m.spec ? `${m.name ?? 'espectador'} (assistindo)` : this._name(m.id)}: ${m.text}`));
@@ -422,6 +477,7 @@ export class NetGame {
       return;
     }
     this.room = room;
+    this._setArena(room.arena);
     this.spectator = !!m.spectator;
     this.delay = this.spectator ? SPEC_DELAY : DELAY;
     this.watchers = room.specs ?? this.watchers;
@@ -563,6 +619,7 @@ export class NetGame {
   update(dt, camCtrl, groundY) {
     const now = performance.now();
     const me = this.me;
+    if (!this.spectator) this._arenaTick(dt); // cúpula só pesa para quem joga
     if (this.room && this.client.open && this.spectator) {
       for (const b of this.boxes.values()) if (b.fall > 0) b.fall = Math.max(0, b.fall - dt);
       if (this.timeLeft != null) this.timeLeft = Math.max(0, this.timeLeft - dt);
@@ -637,6 +694,7 @@ export class NetGame {
   }
 
   dispose() {
+    this._setArena(null);
     for (const r of this.remotes.values()) r.dispose();
     this.remotes.clear();
     this.client.close();
