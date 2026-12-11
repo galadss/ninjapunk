@@ -4,6 +4,7 @@ export class Input {
   constructor(dom) {
     this.dom = dom;
     this.keys = new Set();
+    this.mouseHeld = new Set(); // botões do mouse seguros agora
     this.pressed = new Set(); // bordas de descida (consumidas por frame)
     this.dx = 0;
     this.dy = 0;
@@ -21,15 +22,16 @@ export class Input {
       if (e.code === 'ControlLeft' || e.code === 'ControlRight') e.preventDefault();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.mouseHeld.clear();
+    });
 
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
       // com o mouse travado, os botões viram ganchos (Mouse0 = esquerdo, Mouse2 = direito)
       if (document.pointerLockElement === dom) {
-        const code = `Mouse${e.button}`;
-        this.keys.add(code);
-        this.pressed.add(code);
+        this._syncButtons(e.buttons);
         e.preventDefault();
         return;
       }
@@ -46,7 +48,16 @@ export class Input {
     });
     window.addEventListener('pointerup', (e) => {
       this.dragging = false;
-      this.keys.delete(`Mouse${e.button}`);
+      if (document.pointerLockElement === dom) this._syncButtons(e.buttons);
+    });
+    // Eventos de ponteiro "em acorde": com um botão já seguro (ex.: direito = mira), apertar
+    // ou soltar outro (esquerdo = tiro) NÃO gera pointerdown/pointerup, só pointermove com
+    // e.button >= 0. Sem isto, o tiro não saía enquanto mirava.
+    window.addEventListener('pointermove', (e) => {
+      if (e.button >= 0 && document.pointerLockElement === dom) this._syncButtons(e.buttons);
+    });
+    document.addEventListener('pointerlockchange', () => {
+      if (document.pointerLockElement !== dom) this._syncButtons(0);
     });
     window.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement === dom || this.dragging) {
@@ -62,6 +73,22 @@ export class Input {
       },
       { passive: false },
     );
+  }
+
+  // e.buttons (bits: 1 esquerdo, 2 direito, 4 meio) -> Mouse0/Mouse2/Mouse1, com borda de descida.
+  // Só mexe nos botões que o próprio mouse segurou (o controle usa os mesmos códigos).
+  _syncButtons(buttons) {
+    for (const [code, bit] of [['Mouse0', 1], ['Mouse2', 2], ['Mouse1', 4]]) {
+      const on = (buttons & bit) !== 0;
+      if (on && !this.mouseHeld.has(code)) {
+        this.mouseHeld.add(code);
+        this.keys.add(code);
+        this.pressed.add(code);
+      } else if (!on && this.mouseHeld.has(code)) {
+        this.mouseHeld.delete(code);
+        this.keys.delete(code);
+      }
+    }
   }
 
   down(...codes) {
