@@ -204,7 +204,7 @@ export class Minimap {
       if (a.fighter.dead) return;
       const hunted = hunt.target === a;
       const r = (hunted ? 6 : 4.2) / k;
-      ctx.fillStyle = hunted ? '#ff2bd6' : '#ff3050';
+      ctx.fillStyle = hunted ? '#ff2bd6' : a.ally ? '#00e5ff' : '#ff3050';
       ctx.beginPath();
       ctx.arc(a.pos.x, a.pos.z, r, 0, Math.PI * 2);
       ctx.fill();

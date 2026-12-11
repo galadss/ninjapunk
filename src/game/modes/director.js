@@ -6,7 +6,7 @@
 // players: [{ id, x, z, alive, team? }] (posições do último estado recebido)
 import { mulberry32 } from '../../core/prng.js';
 import { MODES } from '../matchRules.js';
-import { pickSpawn, spawnGroup } from './spawn.js';
+import { pickSpawn, spawnGroup, streetNear } from './spawn.js';
 import { ARENA, arenaFor, outside } from './arena.js';
 
 export const ASSIST = { window: 10, share: 0.25 }; // s; fração do dano na vítima
@@ -105,28 +105,97 @@ export class ModeDirector {
     return spawnGroup(this.world, this.rng, players.map((p) => p.id), center, undefined, accept);
   }
 
+  // último instante em que alguém levou dano (para não nascer do lado de quem está em luta)
+  lastHurt(id) {
+    const list = this.ledger.get(id);
+    return list?.length ? list[list.length - 1].t : -Infinity;
+  }
+
   // ---------- fim ----------
-  // scores: [[id, kills, deaths, assists], ...] já ordenado
-  isOver(scores) {
+  // scores: [[id, kills, deaths, assists], ...] já ordenado; players: como em spawnFor
+  isOver(scores, _players) {
     const lim = this.rules.scoreLimit;
     return lim > 0 && scores.length > 0 && scores[0][1] >= lim;
   }
 
-  winner(scores) {
+  winner(scores, _players) {
     return scores[0]?.[0] ?? null;
   }
 
-  // estado do objetivo para os clientes (zona, colina, núcleos...). O mata-mata não tem.
-  state() {
+  // estado do objetivo para os clientes (zona, colina, núcleos, placar por time). O mata-mata não tem.
+  state(_players, _scores) {
     return null;
   }
 }
 
 export class Deathmatch extends ModeDirector {}
 
-const BY_MODE = { deathmatch: Deathmatch };
+// Duplas: mata-mata em times de 2. O time ganha a soma dos abates; quem morre renasce perto do
+// parceiro vivo (50 a 120 m), se ele não levou dano nos últimos 3 s.
+export const DUOS = { near: [50, 120], calm: 3 };
+
+export function teamTotals(scores, players) {
+  const team = new Map(players.map((p) => [p.id, p.team]));
+  const tot = new Map();
+  for (const [id, k] of scores) {
+    const t = team.get(id);
+    if (t == null) continue;
+    const e = tot.get(t) ?? { team: t, kills: 0, ids: [] };
+    e.kills += k;
+    e.ids.push(id);
+    tot.set(t, e);
+  }
+  return [...tot.values()].sort((a, b) => b.kills - a.kills || String(a.team).localeCompare(String(b.team)));
+}
+
+export class Duos extends ModeDirector {
+  spawnFor(id, players) {
+    const me = players.find((p) => p.id === id);
+    const mate = me?.team != null ? players.find((p) => p.id !== id && p.team === me.team && p.alive && Number.isFinite(p.x)) : null;
+    if (mate && this.time - this.lastHurt(mate.id) > DUOS.calm) {
+      const accept = (x, z) => (!this.arena || this.inside(x, z)) && this.enemiesOf(id, players).every((e) => !Number.isFinite(e.x) || Math.hypot(e.x - x, e.z - z) > 60);
+      const p = streetNear(this.world, this.rng, mate.x, mate.z, DUOS.near[0], DUOS.near[1], 60, accept);
+      if (p) return p;
+    }
+    return super.spawnFor(id, players);
+  }
+
+  isOver(scores, players = []) {
+    const lim = this.rules.scoreLimit;
+    const top = teamTotals(scores, players)[0];
+    return lim > 0 && !!top && top.kills >= lim;
+  }
+
+  winner(scores, players = []) {
+    return teamTotals(scores, players)[0]?.team ?? null;
+  }
+
+  // placar das duplas: [[time, abates, ...ids]]
+  state(players = [], scores = []) {
+    return { teams: teamTotals(scores, players).map((t) => [t.team, t.kills, ...t.ids]) };
+  }
+}
+
+const BY_MODE = { deathmatch: Deathmatch, duos: Duos };
+
+// times da sala: completa a dupla incompleta mais antiga, senão abre outra (d1, d2, ...).
+// teams: Map id -> time (só quem já tem); devolve o time para `id`
+export function pickTeam(id, teams, size = 2) {
+  const count = new Map();
+  for (const [pid, t] of teams) if (pid !== id && t) count.set(t, (count.get(t) ?? 0) + 1);
+  const open = [...count].filter(([, n]) => n < size).map(([t]) => t).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  if (open.length) return open[0];
+  for (let i = 1; ; i++) if (!count.has(`d${i}`)) return `d${i}`;
+}
 
 export function createDirector(opts) {
   const Cls = BY_MODE[opts.rules.mode] ?? Deathmatch;
   return new Cls(opts);
+}
+
+// troca de modo na sala: outro motor, mas o mesmo relógio e o mesmo registro de dano
+export function switchDirector(old, rules) {
+  const d = createDirector({ world: old.world, seed: old.seed, rules });
+  d.load(old.save());
+  return d;
 }

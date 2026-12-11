@@ -8,7 +8,7 @@ const FINITE_MAPS = ['small', 'medium', 'large'];
 
 export const MODES = {
   deathmatch: { name: 'Mata-mata', ready: true, teamSize: 0, maps: ALL_MAPS, defaultMap: 'infinite', minPlayers: 2, scoreLimit: 30, respawn: 3, joinLate: true, infiniteTime: true },
-  duos: { name: 'Duplas', ready: false, teamSize: 2, maps: ALL_MAPS, defaultMap: 'infinite', minPlayers: 4, scoreLimit: 40, respawn: 4, joinLate: true, infiniteTime: true },
+  duos: { name: 'Duplas', ready: true, teamSize: 2, maps: ALL_MAPS, defaultMap: 'infinite', minPlayers: 4, scoreLimit: 40, respawn: 4, joinLate: true, infiniteTime: true },
   koth: { name: 'Rei da montanha', ready: false, teamSize: 0, maps: ALL_MAPS, defaultMap: 'medium', minPlayers: 2, scoreLimit: 120, respawn: 4, joinLate: true, infiniteTime: true },
   ctf: { name: 'Rouba bandeira', ready: false, teams: 2, maps: FINITE_MAPS, defaultMap: 'medium', minPlayers: 4, scoreLimit: 3, respawn: 6, joinLate: true, infiniteTime: 'withLimit' },
   br: { name: 'Battle royale', ready: false, teamSize: 0, maps: FINITE_MAPS, defaultMap: 'medium', minPlayers: 2, scoreLimit: 0, respawn: null, joinLate: false, infiniteTime: false },
