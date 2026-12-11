@@ -405,8 +405,11 @@ export class Shell {
     const pct = (v) => `${v}%`;
     let rows = '';
     if (t === 'audio')
-      rows = `<p class="sh-hint">O jogo ainda não tem som. Os volumes ficam guardados e passam a valer quando o áudio entrar.</p>
-        ${this._row('audio.master', 'Volume geral', pct)}${this._row('audio.music', 'Música', pct)}${this._row('audio.sfx', 'Efeitos', pct)}${this._row('audio.voice', 'Vozes', pct)}${this._row('audio.muteUnfocused', 'Silenciar fora da janela')}`;
+      rows = `${this._row('audio.master', 'Volume geral', pct)}${this._row('audio.music', 'Música', pct)}${this._row('audio.sfx', 'Efeitos', pct)}${this._row('audio.voice', 'Vozes dos robôs', pct)}${this._row('audio.muteUnfocused', 'Silenciar fora da janela')}
+        ${this._row('audio.dynamic', 'Faixa dinâmica', (v) => ['Compacta (noturno)', 'Padrão', 'Ampla'][v])}
+        <h3>Acessibilidade</h3>
+        ${this._row('audio.onomato', 'Onomatopeias na tela', (v) => ['Desligadas', 'Só combate', 'Tudo'][v])}${this._row('audio.soundViz', 'Indicador visual de som (setas na borda)')}${this._row('audio.mono', 'Áudio mono')}${this._row('audio.softHighs', 'Suavizar agudos estridentes')}${this._row('audio.tinnitus', 'Zumbido depois de explosão perto')}
+        <p class="sh-hint">Todos os sons são gerados na hora pelo jogo. Use fone de ouvido para ouvir de onde vêm os passos e tiros.</p>`;
     else if (t === 'gfx')
       rows = `${this._row('gfx.renderScale', 'Escala de renderização', pct)}${this._row('gfx.maxDpr', 'Densidade máxima de pixels', (v) => `${v}x`)}${this._row('gfx.dynamicRes', 'Resolução dinâmica (abaixa se o FPS cair)')}${this._row('gfx.bloom', 'Brilho do neon (bloom)')}${this._row('gfx.rain', 'Chuva')}
         <p class="sh-hint">Distância de visão e qualidade da cidade entram com o estudo de iluminação.</p>`;

@@ -8,6 +8,7 @@ import { PARTS } from '../game/combat/fighter.js';
 import { F, IntentAccumulator, TICK_HZ, packState, unpackState, worldGen } from './protocol.js';
 import { CONFIG } from '../config.js';
 import { MODES } from '../game/matchRules.js';
+import { sfx } from '../audio/bus.js';
 
 // Multiplayer dentro do jogo: manda o estado do jogador local a 20 Hz, cria um Player + Actor de
 // combate para cada jogador remoto (sem física: posição interpolada ~100 ms atrás, estado do
@@ -348,12 +349,14 @@ export class NetGame {
         if (m.part && !this.me.fighter.dead) {
           this.combat.swapPart(this.me, m.part.slot, m.part.id);
           this.hud.partSwapped(m.part);
+          sfx.emit('partSwap', {});
           this.gamepad?.vibrate(0.4, 80);
         }
         return;
       }
       const got = applySupply(this.me.fighter, m.kind);
       this.hud.toast(`+ ${got.join(' · ')}`);
+      sfx.emit('pickup', {});
       this.gamepad?.vibrate(0.3, 60);
     });
     c.on('supply', (m) => this._supply(m.ev));
@@ -365,6 +368,8 @@ export class NetGame {
       if (prev !== m.state) {
         if (m.state === 'match') this.hud.toast(`VALENDO! ${(MODES[m.mode ?? this.room?.rules?.mode]?.name ?? 'Mata-mata').toUpperCase()}`);
         if (m.state === 'results') this.hud.toast(m.winner === c.id ? 'VOCÊ VENCEU!' : `VENCEDOR: ${this._name(m.winner)}`);
+        if (m.state === 'match') sfx.emit('match', { kind: 'start' });
+        if (m.state === 'results') sfx.emit('match', { kind: m.winner === c.id ? 'win' : 'lose' });
         if (m.state === 'match') {
           // partida nova: todo mundo renasce cheio
           this.combat._respawn(this.me);
@@ -500,6 +505,8 @@ export class NetGame {
     const meDead = m.id === this.client.id;
     this.hud.killFeed(m.by ? this._name(m.by) : null, this._name(m.id), byMe, meDead);
     if (byMe) this.hud.hitMarker(false, true);
+    // a minha morte já tocou aqui (_onKill local); as dos outros chegam só por esta mensagem
+    if (!meDead) sfx.emit('kill', { src: byMe ? this.me : this._actor?.(m.by) ?? null, tgt: this._actor?.(m.id) ?? null });
     this.scores = m.score ?? this.scores;
     for (const [id, k, d] of this.scores) {
       const a = this._actor(id);

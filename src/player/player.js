@@ -3,6 +3,7 @@ import { CONFIG } from '../config.js';
 import { Animator } from './animator.js';
 import { Cables } from './cables.js';
 import { Rig } from './rig.js';
+import { sfx } from '../audio/bus.js';
 
 // Ninja cyberpunk com esqueleto procedural e parkour: salto duplo, bullet jump (Ctrl + Espaço),
 // Shift alterna corrida normal / ninja (gasta stamina), slide (Ctrl correndo), rolamento ao cair de alto, planar (Ctrl no ar), agarrar na parede
@@ -38,6 +39,19 @@ export class Player {
     this.fx = this.animator.fx; // cachecol e cabos (espaço de mundo)
     // multiplicadores vindos dos atributos e itens (ver game/stats.js movementMods)
     this.mods = { speed: 1, jump: 1, staminaDrain: 1, staminaRegen: 1, air: 1, gasRegen: 1, wall: 1, noRoll: false };
+  }
+
+  // evento de movimento (pulo, gancho, wall-run...): o HUD mostra e o áudio toca
+  get event() {
+    return this._ev;
+  }
+  set event(v) {
+    const now = performance.now();
+    if (v && (v !== this._ev || now - (this._evT ?? 0) > 250)) {
+      this._evT = now;
+      sfx.emit('move', { pl: this, ev: v });
+    }
+    this._ev = v;
   }
 
   setMods(mods) {
@@ -329,6 +343,7 @@ export class Player {
       s.airJumps = 1;
       if (!wasOnGround) {
         s.impact = -vyBefore;
+        sfx.emit('land', { pl: this, impact: -vyBefore });
         s.landed = 0.25;
         if (-vyBefore > P.rollImpact && !s.slide && !this.mods.noRoll) {
           s.roll = 0.55;
