@@ -92,3 +92,17 @@ Em alta velocidade a física usa mais subpassos (no máximo 15 cm cada) para nã
 - URL: `?p2p=relay` força a ponte, `?p2p=direct` nunca usa a ponte, `?lobby=wss://...` escolhe o lobby.
 - Servidor local: `npm run server` (porta 8787, serve `dist/`, o lobby em `/api/lobby` e o servidor antigo em `/api/ws`).
 - App Windows: `npm run app` abre no Electron; `npm run dist:win` gera o instalador. O GitHub Actions gera o instalador a cada commit na Release `latest`.
+
+## Áudio e onomatopeias
+
+Todo som do jogo é sintetizado na hora com a Web Audio API (nenhum arquivo de áudio): `src/audio/`.
+
+- `bus.js`: barramento de eventos. O jogo avisa (`sfx.emit('fire', …)`, `'step'`, `'land'`, `'hit'`, `'ability'`, `'explode'`…) e quem quiser escuta.
+- `engine.js`: contexto, barramentos no modelo IEZA (música, vozes, efeitos → mundo/interface/ambiente), compressor, reverberação por arquétipo, 3D (HRTF nas 8 fontes mais importantes), limite de vozes e ducking.
+- `synth.js`: receitas de cada som (passos por corpo e superfície, gancho, wall-run, 20 armas, 8 tipos de arma branca, parry, peça quebrando, 21 tipos de habilidade, interface, vozes de robô sem palavras).
+- `ambience.js`: chuva, vento pela velocidade e altura, fundo, sinais e marco sonoro de cada arquétipo.
+- `music.js`: trilha adaptativa procedural (132 BPM, Ré menor, motivo "Kage"): explorar, movimento rápido, combate, perigo, morto; um dialeto por arquétipo.
+- `gameAudio.js`: liga tudo ao jogo (ouvinte entre câmera e personagem, laços de minigun/laser/chamas/railgun, estados da trilha).
+- `src/ui/onomato.js`: onomatopeias estilo mangá (katakana + português) e setas na borda para sons fora de vista.
+
+Opções > Áudio tem volumes, faixa dinâmica e a parte de acessibilidade (onomatopeias, indicador visual de som, mono, agudos suaves, zumbido de explosão). Teste: `npm run check:audio` (com o servidor de dev ligado).
