@@ -111,6 +111,21 @@ const seenHp = await until(A, (h0) => {
 }, hpB0, 10);
 check(seenHp != null, 'A vê a vida de B cair', `${seenHp}`);
 
+// peça destruída: B perde o braço direito na máquina dele; A vê o esqueleto no lugar
+await B.evaluate(() => {
+  const { combat, net } = window.__ninjapunk;
+  const srcA = [...net.remotes.values()][0].actor;
+  combat.local.fighter.invulnT = 0;
+  combat._damage(srcA, combat.local, { dmg: 9999, kind: 'shot', parryable: false, part: 'armR' });
+});
+const seenBroken = await until(A, () => {
+  const r = [...window.__ninjapunk.net.remotes.values()][0];
+  const rig = r.player.rig;
+  return r.actor.fighter.broken('armR') && rig.partGroups.esqD.some((c) => c.visible) && rig.partGroups.bracoD.every((c) => !c.visible) && r.actor.stats.abilities[3] === null ? 'esqueleto' : null;
+}, null, 10);
+if (!seenBroken) console.log(await A.evaluate(() => { const r = [...window.__ninjapunk.net.remotes.values()][0]; const g = r.player.rig.partGroups; return JSON.stringify({ part: r.actor.fighter.part, esq: g.esqD.map((c) => c.visible), braco: g.bracoD.map((c) => c.visible), ab: r.actor.stats?.abilities?.[3]?.name ?? null, ph: r.last?.ph }); }));
+check(!!seenBroken, 'A vê o braço de B virar esqueleto (sem habilidade 3)', seenBroken);
+
 // morte: B morre pelo golpe de A -> placar
 await B.evaluate(() => {
   const { combat, net } = window.__ninjapunk;
