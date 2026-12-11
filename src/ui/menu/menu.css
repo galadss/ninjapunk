@@ -257,9 +257,6 @@ input.sw:checked::after { left: 25px; }
   .sh-mode b { font-size: 18px; }
   .sh-tabs button { padding: 6px; }
 }
-@media (max-height: 560px) and (max-width: 900px) {
-  .sh-modes.wide { grid-template-columns: 1fr 1fr; } /* celular deitado: dois cartões por linha */
-}
 
 @media (max-width: 900px) {
   .sh-body { padding: 24px 20px 10px; }
@@ -267,4 +264,8 @@ input.sw:checked::after { left: 25px; }
   .sh-modes.wide { grid-template-columns: 1fr; }
   .opt { grid-template-columns: 1fr 160px 50px; }
   .sh-hero { display: none; }
+}
+
+@media (max-height: 560px) and (max-width: 900px) {
+  .sh-modes.wide { grid-template-columns: 1fr 1fr; } /* celular deitado: dois cartões por linha (depois do max-width: 900px) */
 }

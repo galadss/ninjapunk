@@ -85,6 +85,11 @@ export class Shell {
       this.fsBtn.title = this.fsBtn.getAttribute('aria-label');
     };
     document.addEventListener('fullscreenchange', fsSync);
+    // no Electron o F11 também muda a janela: o estado vem do tamanho real dela
+    if (window.__NP_ELECTRON?.fullscreen) window.addEventListener('resize', () => {
+      this.fsOn = Math.abs(window.innerWidth - screen.width) < 2 && Math.abs(window.innerHeight - screen.height) < 2;
+      fsSync();
+    });
     this._fsSync = fsSync;
     fsSync();
     this.body = this.el.querySelector('.sh-body');
