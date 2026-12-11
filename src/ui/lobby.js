@@ -109,7 +109,7 @@ export class Lobby {
         ].join('');
         return `<button class="lb-card${it.id === current ? ' on' : ''}" data-slot="${slot}" data-id="${it.id}">
           <div class="nm"><span class="n">${i + 1}</span>${esc(it.name)}</div>
-          <div class="mods">${fmtMods(it.mods)}</div>
+          <div class="mods">${it.hp ? `<span class="pst">vida ${it.hp} · armadura ${it.armor} · peso ${it.wt}</span> ` : ''}${fmtMods(it.mods)}</div>
           ${it.desc ? `<div class="ds">${esc(it.desc)}</div>` : ''}${extra}
         </button>`;
       })
@@ -224,11 +224,14 @@ export class Lobby {
       ${ATTRS.map((x) => row(x.name, `${st.attrs[x.key]}${st.bonus[x.key] ? ` <small>(${st.bonus[x.key] > 0 ? '+' : ''}${st.bonus[x.key]})</small>` : ''}`)).join('')}
       <h3>Combate</h3>
       ${row('Corpo', st.body.name)}
-      ${row('Vida', Math.round(st.hp))}
+      ${row('Vida cabeça / tronco', `${st.partHp.head} <small>(arm. ${pct(st.partRed.head)})</small>`)}
+      ${row('Vida braço esq. / dir.', `${st.partHp.armL} / ${st.partHp.armR}`)}
+      ${row('Vida pernas', st.partHp.legs)}
+      ${row('Peso das peças', `${st.weight} <small>(12 = neutro)</small>`)}
       ${row('Dano leve / pesado', `${Math.round(st.hit.light)} / ${Math.round(st.hit.heavy)}`)}
       ${row('Velocidade de ataque', pct(st.attackSpeed * w.speed))}
       ${row('Crítico', pct(st.crit))}
-      ${row('Redução de dano', pct(st.reduction))}
+      ${row('Redução de dano (núcleo)', pct(st.reduction))}
       ${row('Recarga de habilidades', pct(st.cooldown))}
       <h3>Movimento</h3>
       ${row('Velocidade', pct(st.moveSpeed))}

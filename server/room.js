@@ -229,7 +229,7 @@ export class Room {
         const score = this.scores();
         this.broadcast({ t: 'kill', id: c.id, by: src?.id ?? null, score });
         if (c.state) {
-          this.supply.dropLoot(c.state.x, c.state.z);
+          this.supply.dropLoot(c.state.x, c.state.z, c.profile);
           this._supplyFlush();
         }
         if (counts && this.rules.scoreLimit > 0 && src && src.kills >= this.rules.scoreLimit) this._setPhase(PHASE.results);
@@ -244,6 +244,18 @@ export class Room {
         if (!c.state || (c.state.flags & 512)) return;
         const b = this.supply.pickById(c.id, String(m.id), c.state.x, c.state.z);
         if (b) c.send({ t: 'grant', kind: b.kind, id: b.id });
+        this._supplyFlush();
+        return;
+      }
+      case 'swap': {
+        // segurou F perto de uma peça: o servidor confere, entrega e larga a peça antiga no chão
+        if (!c.state || (c.state.flags & 512)) return;
+        const b = this.supply.takePart(c.id, String(m.id), c.state.x, c.state.z, 3);
+        if (b) {
+          const old = c.profile?.look?.[b.part.slot];
+          c.send({ t: 'grant', kind: 'part', id: b.id, part: b.part });
+          if (old && old !== b.part.id) this.supply.dropPart(c.state.x + 1.2, c.state.z + 0.4, { slot: b.part.slot, id: old });
+        }
         this._supplyFlush();
         return;
       }
@@ -335,7 +347,7 @@ export class Room {
   }
 }
 
-const slimEvent = (e) => ({ type: e.type, by: e.by ?? undefined, box: { id: e.box.id, kind: e.box.kind, x: Math.round(e.box.x * 100) / 100, z: Math.round(e.box.z * 100) / 100, fall: e.box.fall, ttl: e.box.ttl } });
+const slimEvent = (e) => ({ type: e.type, by: e.by ?? undefined, box: { id: e.box.id, kind: e.box.kind, part: e.box.part, x: Math.round(e.box.x * 100) / 100, z: Math.round(e.box.z * 100) / 100, fall: e.box.fall, ttl: e.box.ttl } });
 
 // ---------- servidor (todas as salas) ----------
 export class GameServer {

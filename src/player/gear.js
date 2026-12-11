@@ -1,4 +1,4 @@
-import { Object3D, PlaneGeometry } from 'three';
+import { Object3D } from 'three';
 import { DIM } from './rig.js';
 import { G, M, ball, blk, bolts, cyl, hull, lightLine, mergeContainer, panel, prism, torus, vents } from './kit.js';
 
@@ -401,10 +401,8 @@ export const ACC_BUILD = {
   },
   cloak(rig, m, x, add) {
     const o = add(rig.chest, 0, 0.3, -0.2);
-    const g = new PlaneGeometry(0.62, 1.15, 1, 4);
-    g.translate(0, -0.575, 0);
-    const c = M(o, g, x.cloak, 0, 0, 0, 0.12, Math.PI, 0);
-    c.userData.cloak = true;
+    // o pano é um tecido simulado pelo animador (13 x 22 partículas); aqui só a barra dos ombros
+    rig.clothSpec = { holder: o, width: 0.62, length: 1.15, material: x.cloak };
     M(o, blk(0.44, 0.045, 0.06, 0.012), m.armor2, 0, 0, 0.02);
     lightLine(o, m.neon, [[-0.2, 0, 0.052], [0.2, 0, 0.052]], 0.006, 0.004);
   },

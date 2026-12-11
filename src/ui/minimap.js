@@ -183,7 +183,7 @@ export class Minimap {
       ctx.shadowBlur = 0;
     }
     for (const d of drops) {
-      ctx.fillStyle = d.kind === 'drop' ? '#ff2bd6' : d.kind === 'ammo' ? '#ff9a1a' : d.kind === 'heal' ? '#40ff90' : d.kind === 'shield' ? '#40e8ff' : '#ffd21a';
+      ctx.fillStyle = d.kind === 'drop' ? '#ff2bd6' : d.kind === 'ammo' ? '#ff9a1a' : d.kind === 'heal' ? '#40ff90' : d.kind === 'shield' ? '#40e8ff' : d.kind === 'part' ? '#b6ff3a' : '#ffd21a';
       const r = (d.kind === 'drop' ? 5 : 2.2) / k;
       if (d.kind !== 'drop' && !big) continue;
       ctx.fillRect(d.x - r, d.z - r, 2 * r, 2 * r);

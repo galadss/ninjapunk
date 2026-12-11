@@ -1,4 +1,4 @@
-// Vitrine das peças (só para desenvolvimento): ?v=lineup|back|weapons&row=0|1
+// Vitrine das peças (só para desenvolvimento): ?v=lineup|back|weapons&row=0|1 (&broken=armL,armR,legs: peças destruídas)
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Rig } from '/src/player/rig.js';
-import { applyAppearance, buildWeaponModel, setActiveWeapon } from '/src/player/appearance.js';
+import { applyAppearance, buildWeaponModel, setActiveWeapon, setPartBroken } from '/src/player/appearance.js';
 import { HEADS, ARMS_L, ARMS_R, LEGS, MELEE, SIDEARMS, LONGGUNS, ACCESSORIES, BODIES } from '/src/game/catalog.js';
 import { defaultProfile } from '/src/game/stats.js';
 
@@ -44,6 +44,7 @@ function character(i) {
   Object.assign(p.look, { primary, secondary, neon, accent, body: BODY[i], head: HEADS[i].id, armL: ARMS_L[i].id, armR: ARMS_R[i].id, legs: LEGS[i].id });
   Object.assign(p.gear, { melee: MELEE[i].id, sidearm: SIDEARMS[i].id, longgun: LONGGUNS[i].id, accessory: ACCESSORIES[i].id });
   applyAppearance(rig, p);
+  for (const k of (Q.get('broken') || '').split(',').filter(Boolean)) setPartBroken(rig, k, true);
   // pose neutra levemente aberta
   for (const a of rig.arms) { a.upper.rotation.z = a.s * 0.18; a.fore.rotation.x = -0.25; }
   for (const l of rig.legs) l.thigh.rotation.z = l.s * 0.05;
@@ -94,6 +95,13 @@ if (view === 'lineup' || view === 'back') {
   });
   floor.visible = false;
   cam.position.set(0, 2, 8.6); cam.lookAt(0, 2, 0);
+}
+if (view === 'acao') {
+  // personagem animado de verdade (Player + animador + camada de mira) num quadro de uma ação:
+  // kind = pistola | longa | balistico | capa | corrida ; t = segundos simulados
+  const { acao } = await import('./acao.js');
+  const res = acao(scene, cam, Q, { PAL, BODY, HEADS, ARMS_L, ARMS_R, LEGS, MELEE, SIDEARMS, LONGGUNS, ACCESSORIES });
+  floor.position.copy(res.floor ?? new THREE.Vector3());
 }
 composer.render();
 window.__done = true;

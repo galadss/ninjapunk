@@ -1,11 +1,14 @@
 import { hash3, mulberry32 } from '../core/prng.js';
+import { ARMS_L, ARMS_R, HEADS, LEGS, byId } from './catalog.js';
 
 // Caixas de suprimento (munição, cura, escudo) espalhadas pela cidade, no estilo battle royale:
 // - pontos fixos por célula da grade, sempre na calçada de uma rua (posição tirada do traçado das
 //   ruas, então acompanha a escala do mundo); cada ponto reaparece um tempo depois de pego;
 // - lançamentos aéreos de tempos em tempos perto dos jogadores (caixa grande com tudo, cai do céu
-//   com um feixe de luz);
-// - lutador derrotado deixa uma caixa pequena.
+//   com um feixe de luz) que trazem junto uma peça de robô;
+// - lutador derrotado deixa uma caixa pequena e uma das peças dele;
+// - peças (kind 'part', box.part = { slot, id }) não são pegas encostando: o jogador segura F perto
+//   para trocar a peça dele por ela (entra com vida cheia) e a antiga cai no chão.
 // Puro (sem Three.js): no multiplayer roda no servidor, que decide o que aparece e quem pegou, e
 // os clientes só desenham os eventos.
 export const SUPPLY_KINDS = {
@@ -14,7 +17,14 @@ export const SUPPLY_KINDS = {
   shield: { name: 'Escudo', color: 0x40e8ff },
   drop: { name: 'Lançamento', color: 0xff2bd6 },
   loot: { name: 'Espólio', color: 0xffd21a },
+  part: { name: 'Peça', color: 0xb6ff3a },
 };
+export const PART_LISTS = { head: HEADS, armL: ARMS_L, armR: ARMS_R, legs: LEGS };
+export const PART_SLOTS = ['head', 'armL', 'armR', 'legs'];
+export function partInfo(part) {
+  const list = PART_LISTS[part?.slot];
+  return list ? byId(list, part.id) : null;
+}
 const WEIGHTS = [['ammo', 0.45], ['heal', 0.3], ['shield', 0.25]];
 
 export class SupplyDirector {
@@ -128,6 +138,7 @@ export class SupplyDirector {
       const s = this.world.sample(x, z);
       if (s.road.d > s.road.hw - 1 || s.canal > 0.02 || s.energy > 0.02) continue;
       this._add({ id: `d${++this.dropSeq}`, kind: 'drop', x, z, fall: 6, ttl: 120 });
+      this._add({ id: `p${++this.dropSeq}`, kind: 'part', part: this.randomPart(), x: x + 2.2, z, fall: 6, ttl: 120 });
       return;
     }
   }
@@ -139,9 +150,37 @@ export class SupplyDirector {
     return ev;
   }
 
-  // caixa pequena de quem caiu
-  dropLoot(x, z) {
+  // caixa pequena de quem caiu (e uma das peças dele, se vier o perfil)
+  dropLoot(x, z, profile = null) {
     this._add({ id: `l${++this.dropSeq}`, kind: 'loot', x, z, ttl: 40 });
+    if (profile?.look) {
+      const slot = PART_SLOTS[Math.floor(this.rng.next() * 4)];
+      this.dropPart(x + 1.4, z + 0.6, { slot, id: profile.look[slot] });
+    }
+  }
+
+  // peça no chão (trocada ou de quem caiu)
+  dropPart(x, z, part, ttl = 60) {
+    if (!partInfo(part)) return null;
+    const b = { id: `p${++this.dropSeq}`, kind: 'part', part: { slot: part.slot, id: part.id }, x, z, ttl };
+    this._add(b);
+    return b;
+  }
+
+  randomPart() {
+    const slot = PART_SLOTS[Math.floor(this.rng.next() * 4)];
+    const list = PART_LISTS[slot];
+    return { slot, id: list[Math.floor(this.rng.next() * list.length)].id };
+  }
+
+  // segurou F perto de uma peça: confere a distância e tira do chão
+  takePart(who, id, x, z, slack = 0) {
+    const b = this.boxes.get(id);
+    if (!b || b.kind !== 'part' || b.fall > 0) return null;
+    const r = this.pickRadius + 0.8 + slack;
+    if ((b.x - x) ** 2 + (b.z - z) ** 2 > r * r) return null;
+    this._remove(id, who);
+    return b;
   }
 
   _add(b) {
@@ -160,7 +199,7 @@ export class SupplyDirector {
   // multiplayer: o cliente diz qual caixa pegou; o servidor confere com a última posição conhecida
   pickById(who, id, x, z, slack = 3) {
     const b = this.boxes.get(id);
-    if (!b || b.fall > 0) return null;
+    if (!b || b.fall > 0 || b.kind === 'part') return null;
     const r = this.pickRadius + slack;
     if ((b.x - x) ** 2 + (b.z - z) ** 2 > r * r) return null;
     this._remove(id, who);
@@ -171,7 +210,7 @@ export class SupplyDirector {
   tryPick(who, x, z, groundOk = true) {
     if (!groundOk) return null;
     for (const [id, b] of this.boxes) {
-      if (b.fall > 0) continue;
+      if (b.fall > 0 || b.kind === 'part') continue;
       const dx = b.x - x;
       const dz = b.z - z;
       if (dx * dx + dz * dz < this.pickRadius * this.pickRadius) {

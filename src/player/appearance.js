@@ -1,6 +1,6 @@
 import { Color, DoubleSide, MeshBasicMaterial, MeshStandardMaterial, Object3D } from 'three';
 import { mergeContainer } from './kit.js';
-import { ARM_BUILD, HEAD_BUILD, LEG_BUILD, TORSO_BUILD, abdomen, belt, frame } from './parts.js';
+import { ARM_BUILD, HEAD_BUILD, LEG_BUILD, TORSO_BUILD, abdomen, belt, frame, skeletonArm, skeletonLeg } from './parts.js';
 import { ACC_BUILD, buildGun, buildMelee } from './gear.js';
 import { BODIES, HEADS, byId } from '../game/catalog.js';
 
@@ -13,6 +13,10 @@ import { BODIES, HEADS, byId } from '../game/catalog.js';
 // Contêineres são Object3D (não Group) para não virarem "juntas" do animador.
 
 export const PARTS = ['cabeca', 'bracoD', 'bracoE', 'pernas'];
+// esqueleto que aparece no lugar de cada parte destruída (a cabeça não tem: se ela cai, o robô cai)
+const SKELETON = { bracoD: 'esqD', bracoE: 'esqE', pernas: 'esqP' };
+// peça do jogo (stats/combate) -> parte do modelo
+export const PART_OF = { head: 'cabeca', armL: 'bracoE', armR: 'bracoD', legs: 'pernas' };
 
 const glowMat = (k) => {
   const m = new MeshBasicMaterial({ color: 0xffffff });
@@ -88,7 +92,7 @@ function disposeParts(rig) {
     });
   }
   rig.parts = [];
-  rig.partGroups = { armacao: [], cabeca: [], bracoD: [], bracoE: [], pernas: [], equip: [] };
+  rig.partGroups = { armacao: [], cabeca: [], bracoD: [], bracoE: [], pernas: [], equip: [], esqD: [], esqE: [], esqP: [] };
 }
 
 // contêiner de uma parte num osso (um por osso e parte)
@@ -126,6 +130,14 @@ export function setPartVisible(rig, part, visible) {
   for (const c of rig.partGroups?.[part] ?? []) c.visible = visible;
 }
 
+// peça destruída (key do jogo: armL, armR, legs): some a blindagem e aparece o esqueleto robótico
+export function setPartBroken(rig, key, broken) {
+  const part = PART_OF[key];
+  if (!part || part === 'cabeca') return;
+  setPartVisible(rig, part, !broken);
+  setPartVisible(rig, SKELETON[part], broken);
+}
+
 // modelo de uma arma isolado (para o visualizador do lobby)
 export function buildWeaponModel(rig, slot, id) {
   const { all, x } = materials(rig);
@@ -151,6 +163,7 @@ export function applyAppearance(rig, profile, animator = null) {
   paint(rig, look);
   disposeParts(rig);
   rig.animated = [];
+  rig.clothSpec = null; // capa simulada (o acessório cloak preenche)
 
   // esconde o boneco base do rig (as peças novas o substituem por completo)
   if (!rig.baseMeshes) {
@@ -165,9 +178,10 @@ export function applyAppearance(rig, profile, animator = null) {
   const bulk = byId(BODIES, look.body).bulk;
   const k = 1 + (bulk - 1) * 0.92; // leve 0,8 · médio 1 · pesado 1,35
   const torsoW = 1.28 * (1 + (bulk - 1) * 0.8);
+  rig.clothBulk = 1 + (bulk - 1) * 0.8; // esferas de colisão dos tecidos
 
   const P = {};
-  for (const p of ['armacao', ...PARTS]) P[p] = partFactory(rig, p);
+  for (const p of ['armacao', ...PARTS, ...Object.values(SKELETON)]) P[p] = partFactory(rig, p);
 
   frame(P.armacao, rig, byPart.cabeca, k);
 
@@ -186,6 +200,10 @@ export function applyAppearance(rig, profile, animator = null) {
   (ARM_BUILD[look.armR] ?? ARM_BUILD.buster)(P.bracoD, rig.arms[1], byPart.bracoD, k, x);
   (ARM_BUILD[look.armL] ?? ARM_BUILD.tower)(P.bracoE, rig.arms[0], byPart.bracoE, k, x);
   for (const l of rig.legs) (LEG_BUILD[look.legs] ?? LEG_BUILD.dash)(P.pernas, rig, l, byPart.pernas, k, x);
+  // esqueletos das peças destruídas (escondidos até quebrar)
+  skeletonArm(P.esqD, rig.arms[1], byPart.bracoD, x, k);
+  skeletonArm(P.esqE, rig.arms[0], byPart.bracoE, x, k);
+  for (const l of rig.legs) skeletonLeg(P.esqP, rig, l, byPart.pernas, x, k);
 
   // acessório: entra na parte do osso onde é preso
   const parts = boneToPart(rig);
@@ -248,7 +266,8 @@ export function applyAppearance(rig, profile, animator = null) {
   setActiveWeapon(rig, null);
 
   // 1 malha por material em cada contêiner de parte (as armas já vêm mescladas)
-  for (const p of ['armacao', ...PARTS]) for (const c of rig.partGroups[p]) mergeContainer(c);
+  for (const p of ['armacao', ...PARTS, ...Object.values(SKELETON)]) for (const c of rig.partGroups[p]) mergeContainer(c);
+  for (const p of Object.values(SKELETON)) setPartVisible(rig, p, false);
 
   for (const o of rig.parts) o.traverse((c) => {
     if (c.isMesh) {

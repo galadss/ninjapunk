@@ -19,6 +19,10 @@ function makeSim() {
   const reset = () => Object.assign(pl.state, { slide: false, roll: 0, glide: false, latch: false, crawl: false, wallRun: false, bullet: 0, flip: 0 });
   const step = (air) => {
     reset();
+    if (st.bullet > 0) {
+      pl.state.bullet = st.bullet;
+      st.bullet -= DT;
+    }
     st.z += st.sp * DT;
     if (air && st.landedAt === undefined) {
       st.vy -= 26 * DT;
@@ -126,6 +130,24 @@ for (const [label, sp] of [['Pulo parado (19,5 m/s para cima)', 0], ['Pulo corre
     frames.push({ svg: frameSvg(skeleton(pl), pl.position.z, pl.position.y, 'side'), cap: `${t.toFixed(2)} s · ${st.y > 0 ? `${st.y.toFixed(1)} m` : 'chão'}` });
   }
   rows.push({ label: `${label} · de lado (câmera acompanha a altura)`, frames });
+}
+
+// voo balístico: bullet jump (39 m/s para a frente, 20 m/s para cima) e pulo na corrida ninja
+for (const [label, sp, vy, bullet] of [['Bullet jump (39 m/s à frente, 20 m/s para cima)', 39, 20, 0.6], ['Pulo na corrida ninja (42 m/s)', 42, 19.5, 0]]) {
+  const { pl, st, step } = makeSim();
+  st.sp = sp;
+  for (let i = 0; i < 240; i++) step(false);
+  st.vy = vy;
+  st.y = 0.01;
+  st.t = 0;
+  st.bullet = bullet;
+  st.landedAt = undefined;
+  const frames = [];
+  for (const t of [0.05, 0.2, 0.4, 0.6, 0.9, 1.2, 1.4, 1.5]) {
+    while (st.t < t) step(true);
+    frames.push({ svg: frameSvg(skeleton(pl), pl.position.z, pl.position.y, 'side'), cap: `${t.toFixed(2)} s · ${pl.animator.mode} · ${st.y > 0 ? `${st.y.toFixed(1)} m` : 'chão'}` });
+  }
+  rows.push({ label: `${label} · de lado`, frames });
 }
 
 const html = `<html><body style="margin:0;background:#111;color:#ddd;font:13px sans-serif">${rows

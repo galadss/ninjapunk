@@ -12,6 +12,9 @@ export const SHIELD = {
   brokenLock: 1.2, // escudo quebrado: tempo sem poder levantar
 };
 export const SLOTS = ['melee', 'sidearm', 'longgun'];
+// peças com vida própria (cabeça leva o tronco; se ela zera, o lutador cai)
+export const PARTS = ['head', 'armL', 'armR', 'legs'];
+export const BROKEN_TO_HEAD = 0.5; // golpe numa peça já destruída: metade passa para a cabeça (escolha do Gio)
 const DRAW = 0.28; // tempo para sacar outra arma
 
 export class Fighter {
@@ -19,8 +22,10 @@ export class Fighter {
     this.id = id;
     this.name = name;
     this.team = team;
-    this.hp = 100;
-    this.maxHp = 100;
+    // vida por peça; hp/maxHp (getters) são a soma, para barras e IA
+    this.part = Object.fromEntries(PARTS.map((k) => [k, { hp: 25, max: 25 }]));
+    this.partsDirty = false; // alguma peça quebrou (o combate refaz stats e visual)
+    this.lastPart = null;
     this.shield = 1;
     this.shieldUp = false;
     this.shieldT = 0;
@@ -53,11 +58,49 @@ export class Fighter {
     this.deaths = 0;
   }
 
-  setStats(stats) {
+  get hp() {
+    let t = 0;
+    for (const k of PARTS) t += this.part[k].hp;
+    return t;
+  }
+
+  // atribuir a soma (testes, rede antiga): reparte na proporção do máximo de cada peça
+  set hp(v) {
+    const max = this.maxHp;
+    const k = max > 0 ? Math.max(0, v) / max : 0;
+    for (const p of PARTS) this.part[p].hp = Math.min(this.part[p].max, this.part[p].max * k);
+  }
+
+  get maxHp() {
+    let t = 0;
+    for (const k of PARTS) t += this.part[k].max;
+    return t;
+  }
+
+  set maxHp(_) {
+    /* derivado das peças */
+  }
+
+  broken(k) {
+    return k !== 'head' && this.part[k].hp <= 0;
+  }
+
+  brokenSet() {
+    const o = {};
+    for (const k of PARTS) if (this.broken(k)) o[k] = true;
+    return o;
+  }
+
+  // fresh: peça recém-trocada (entra com vida cheia)
+  setStats(stats, fresh = null) {
     this.stats = stats;
-    const ratio = this.maxHp ? this.hp / this.maxHp : 1;
-    this.maxHp = stats.hp;
-    this.hp = Math.max(1, Math.round(this.maxHp * ratio));
+    for (const k of PARTS) {
+      const p = this.part[k];
+      const max = stats.partHp?.[k] ?? Math.round(stats.hp / 4);
+      const ratio = p.max ? p.hp / p.max : 1;
+      p.max = max;
+      p.hp = k === fresh ? max : ratio > 0 ? Math.max(1, Math.round(max * ratio)) : 0;
+    }
     for (const slot of ['sidearm', 'longgun']) {
       const w = stats[slot];
       const g = this.guns[slot];
@@ -222,19 +265,49 @@ export class Fighter {
       dmg -= a;
       r.absorbed = a;
     }
-    const red = 1 - (1 - this.stats.reduction) * (1 - this.buff('reduction'));
-    dmg *= 1 - red;
-    this.hp -= dmg;
-    r.dealt = dmg;
-    if (this.hp <= 0) {
-      this.hp = 0;
+    const out = this.damageParts(hit.part ?? 'split', dmg, true);
+    r.dealt = out.dealt;
+    r.part = out.part;
+    r.partsBroken = out.broken;
+    r.killed = out.killed;
+    return r;
+  }
+
+  // onde: 'head' | 'armL' | 'armR' | 'legs' | 'split' (área, efeitos: dividido entre as 4).
+  // Golpe numa peça já destruída: só BROKEN_TO_HEAD do dano vai para a cabeça. armor: aplica a
+  // armadura de cada peça (efeitos contínuos não). Devolve { dealt, part, broken: [peças], killed }
+  damageParts(where, dmg, armor = true) {
+    const out = { dealt: 0, part: where, broken: null, killed: false };
+    if (this.dead || dmg <= 0) return out;
+    const buffRed = armor ? this.buff('reduction') : 0;
+    const shares = where === 'split' ? PARTS.map((k) => [k, 0.25]) : [[PARTS.includes(where) ? where : 'head', 1]];
+    for (let [k, share] of shares) {
+      if (this.broken(k)) {
+        k = 'head';
+        share *= BROKEN_TO_HEAD;
+      }
+      const p = this.part[k];
+      const red = armor ? 1 - (1 - (this.stats.partRed?.[k] ?? this.stats.reduction)) * (1 - buffRed) : 0;
+      const d = Math.min(p.hp, dmg * share * (1 - red));
+      p.hp -= d;
+      out.dealt += d;
+      if (p.hp <= 1e-6) {
+        p.hp = 0;
+        if (k !== 'head' && d > 0) {
+          (out.broken ??= []).push(k);
+          this.partsDirty = true;
+        }
+      }
+    }
+    this.lastPart = where;
+    if (this.part.head.hp <= 0) {
       this.dead = true;
       this.deadT = 0;
       this.deaths++;
       this.shieldUp = false;
-      r.killed = true;
+      out.killed = true;
     }
-    return r;
+    return out;
   }
 
   applyStatus(h) {
@@ -265,11 +338,33 @@ export class Fighter {
     if (s.stun > 0) this.shieldUp = false;
   }
 
+  // cura reparte entre as peças danificadas (na proporção do que falta); peça destruída não volta:
+  // só trocando por outra
   heal(amount) {
-    if (this.dead) return 0;
-    const before = this.hp;
-    this.hp = Math.min(this.maxHp, this.hp + amount);
-    return this.hp - before;
+    if (this.dead || amount <= 0) return 0;
+    let healed = 0;
+    for (let pass = 0; pass < 3 && amount > 1e-6; pass++) {
+      let miss = 0;
+      for (const k of PARTS) if (!this.broken(k)) miss += this.part[k].max - this.part[k].hp;
+      if (miss <= 1e-6) break;
+      const give = Math.min(amount, miss);
+      for (const k of PARTS) {
+        if (this.broken(k)) continue;
+        const p = this.part[k];
+        const d = Math.min(p.max - p.hp, (give * (p.max - p.hp)) / miss);
+        p.hp += d;
+        healed += d;
+        amount -= d;
+      }
+    }
+    return healed;
+  }
+
+  // vida máxima das peças ainda inteiras (base das curas em %)
+  get liveMaxHp() {
+    let t = 0;
+    for (const k of PARTS) if (!this.broken(k)) t += this.part[k].max;
+    return t;
   }
 
   refill(fraction = 1) {
@@ -288,7 +383,8 @@ export class Fighter {
 
   respawn() {
     this.dead = false;
-    this.hp = this.maxHp;
+    for (const k of PARTS) this.part[k].hp = this.part[k].max;
+    this.partsDirty = true;
     this.shield = 1;
     this.shieldLock = 0;
     this.buffs.length = 0;
@@ -395,15 +491,8 @@ export class Fighter {
     }
     if (!this.inCombat && this.stats.fx.regen) this.heal(this.stats.fx.regen * dt);
     if (dot > 0) {
-      this.hp -= dot;
-      if (this.hp <= 0) {
-        this.hp = 0;
-        this.dead = true;
-        this.deadT = 0;
-        this.deaths++;
-        this.shieldUp = false;
-        this.killedByDot = true;
-      }
+      const r = this.damageParts(this.lastPart && this.lastPart !== 'split' ? this.lastPart : 'split', dot, false);
+      if (r.killed) this.killedByDot = true;
     }
     return dot;
   }

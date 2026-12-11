@@ -20,6 +20,7 @@ import { World } from './world/terrain/world.js';
 import { ProfileStore } from './game/profile.js';
 import { computeStats, movementMods } from './game/stats.js';
 import { animateAppearance, applyAppearance } from './player/appearance.js';
+import { CLOTH_VIEW } from './player/cloth.js';
 import { Lobby } from './ui/lobby.js';
 import { Shell } from './ui/menu/shell.js';
 import { settings } from './ui/menu/settings.js';
@@ -49,6 +50,7 @@ const world = new World(seed); // mesmas camadas do worker, usadas pela física 
 
 // ---------- Núcleo ----------
 const { renderer, scene, camera } = createRenderer(document.getElementById('app'));
+CLOTH_VIEW.pos = camera.position; // nível de detalhe dos tecidos (capa, cachecol)
 
 // ---------- Mundo (pools reciclados por slot de chunk) ----------
 const slotCount = (2 * CONFIG.viewRadius + 1) ** 2;
@@ -95,14 +97,17 @@ let profile = store.activeProfile();
 let stats = null;
 function applyProfile(p) {
   profile = p;
-  applyAppearance(player.rig, profile, player.animator);
-  stats = computeStats(profile);
-  player.setMods(movementMods(stats));
   player.profile = profile;
-  player.stats = stats;
   if (combat) {
-    combat.setStats(combat.local, stats);
+    // a montagem da partida (com peças trocadas) volta a ser a da Oficina
+    combat.setProfile(combat.local, profile);
+    stats = combat.local.stats;
     combat.local.fighter.name = profile.name;
+  } else {
+    applyAppearance(player.rig, profile, player.animator);
+    stats = computeStats(profile);
+    player.setMods(movementMods(stats));
+    player.stats = stats;
   }
   net?.client.send({ t: 'profile', profile });
 }
@@ -114,7 +119,8 @@ applyProfile(profile);
 const combatHud = new CombatHud(camera);
 const hookInd = new HookIndicator();
 combat = new CombatSystem({ scene, camera, physics, world, camCtrl, input, gamepad, hud: combatHud, findSpawn: findSpawnNear });
-const me = combat.addActor(player, stats, { local: true, id: 'me', name: profile.name, team: 'player', color: COLORS.player });
+const me = combat.addActor(player, stats, { local: true, id: 'me', name: profile.name, team: 'player', color: COLORS.player, profile });
+combat.refit(me);
 const bots = [];
 let botCount = onlineAtStart ? 0 : Math.min(8, Math.max(0, Number(params.get('bots') ?? 3)));
 let botsSpawned = false;
@@ -132,7 +138,7 @@ const lockVec = new Vector3();
 const supply = new SupplyDirector(world, seed, { scale: CONFIG.worldScale ?? 1 });
 const supplyView = new SupplyView(scene, camera, (x, z) => physics.terrain(x, z));
 combat.onKill = (src, tgt) => {
-  if (!tgt.local) supply.dropLoot(tgt.pos.x, tgt.pos.z);
+  if (!tgt.local) supply.dropLoot(tgt.pos.x, tgt.pos.z, tgt.kit);
 };
 // ---------- Minimapa e hunt ----------
 const nav = new NavClient(seed);
@@ -234,6 +240,32 @@ async function listRooms() {
   } finally {
     s.lobby.close();
   }
+}
+
+function nearestPart(boxes, p, r) {
+  let best = null;
+  let bd = r * r;
+  for (const b of boxes.values()) {
+    if (b.kind !== 'part' || b.fall > 0) continue;
+    const d = (b.x - p.x) ** 2 + (b.z - p.z) ** 2;
+    if (d < bd && Math.abs(p.y - physics.terrain(b.x, b.z)) < 2.5) {
+      bd = d;
+      best = b;
+    }
+  }
+  return best;
+}
+
+// modo solo: troca na hora; a peça antiga cai no chão
+function swapLocal(box) {
+  const p = player.position;
+  const b = supply.takePart('me', box.id, p.x, p.z, 1);
+  if (!b) return;
+  const old = combat.swapPart(me, b.part.slot, b.part.id);
+  if (old) supply.dropPart(p.x + 1.2, p.z + 0.4, { slot: b.part.slot, id: old });
+  combatHud.partSwapped(b.part);
+  gamepad.vibrate(0.4, 80);
+  supplyView.apply(supply.flush());
 }
 
 function updateSupply(dt) {
@@ -493,7 +525,14 @@ function frame(ts) {
       b.think(dt);
       b.update(dt, physics);
     }
+    // peça no chão ao alcance: segurar F troca (o HUD mostra o aviso)
+    combat.partNear = me.fighter.dead ? null : nearestPart(net ? net.boxes : supply.boxes, p, 2.6);
+    input.partNear = !!combat.partNear;
     const intent = combat.localIntent(dt, input.down('AltLeft', 'AltRight') ? 0 : mouse.wheel);
+    if (intent.swapPart) {
+      if (net) net.requestSwap(intent.swapPart.id);
+      else swapLocal(intent.swapPart);
+    }
     if (net) {
       net.recordIntent(intent);
       net.update(dt, camCtrl, physics.terrain(p.x, p.z));

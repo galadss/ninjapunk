@@ -1,9 +1,10 @@
 import {
-  AdditiveBlending, BoxGeometry, DataTexture, BufferAttribute, BufferGeometry, CylinderGeometry, Euler, Group, Matrix4,
+  AdditiveBlending, DataTexture, DoubleSide, BufferAttribute, BufferGeometry, CylinderGeometry, Euler, Group, Matrix4,
   Mesh, MeshBasicMaterial, Points, PointsMaterial, Quaternion, SphereGeometry, Vector3,
 } from 'three';
 import { CONFIG } from '../config.js';
 import { HOOK_OFF, SWING_OFF } from './cables.js';
+import { CLOTH_VIEW, Cloth } from './cloth.js';
 import { setWorldQuaternion, solveTwoBone } from './ik.js';
 import { DIM } from './rig.js';
 import { D2R, gaitParams, gaitWeights, legAngles, legFK, mix } from './gait.js';
@@ -29,6 +30,8 @@ const _m = new Matrix4();
 const _q = new Quaternion();
 const _q2 = new Quaternion();
 const _qTarget = new Quaternion();
+const _qBal = new Quaternion();
+const _qMix = new Quaternion();
 const _up = new Vector3();
 const _fwd = new Vector3();
 const _right = new Vector3();
@@ -137,20 +140,23 @@ export class Animator {
   // ---------------- efeitos em espaço de mundo ----------------
   _buildFx() {
     const mats = this.rig.materials;
-    // cachecol: duas fitas em verlet
+    // cachecol: duas fitas de tecido (3 x 18 partículas cada, afinando na ponta)
+    const scarfMat = mats.glow; // a aparência pinta este material com o neon do perfil
+    scarfMat.side = DoubleSide;
     this.scarf = [-1, 1].map((s) => {
-      const pts = [];
-      for (let i = 0; i < 7; i++) pts.push({ p: new Vector3(), o: new Vector3() });
-      const segs = [];
-      for (let i = 0; i < 6; i++) {
-        const geo = new BoxGeometry(0.05, 0.012, 1);
-        const m = new Mesh(geo, mats.glow);
-        m.frustumCulled = false;
-        this.fx.add(m);
-        segs.push(m);
-      }
-      return { s, pts, segs, init: false };
+      const cloth = new Cloth({
+        cols: 3, rows: 18, width: 0.075, length: 0.78, taper: 0.55, inertia: 0.72, drag: 2.2, flutter: 1.4,
+        iterations: 5, material: scarfMat,
+        pins: (c, out) => out.copy(this._scarfBase).addScaledVector(this._scarfRight, s * 0.045 + (c - 1) * 0.034),
+      });
+      this.fx.add(cloth.mesh);
+      // segs: o que a aparência mostra/esconde (antes eram caixinhas; agora a malha do tecido)
+      return { s, cloth, segs: [cloth.mesh] };
     });
+    this._scarfBase = new Vector3();
+    this._scarfRight = new Vector3();
+    this.cloak = null;
+    this.cloakSpec = null;
     // cabos: balanço (punho) e dois ganchos (cintura)
     const cableMat = (hex, k) => {
       const m = new MeshBasicMaterial({ color: hex });
@@ -213,20 +219,22 @@ export class Animator {
     else if (s.slide) mode = 'slide';
     else if (s.roll > 0 && pl.onGround) mode = 'roll';
     else if (pl.onGround) mode = 'ground';
-    else if (s.bullet > 0) mode = 'bullet';
+    else if (s.bullet > 0.25) mode = 'bullet'; // saca-rolha no começo; depois o voo balístico assume
     else if (s.flip > 0) mode = 'flip';
     else if (s.glide) mode = 'glide';
-    else mode = 'air';
+    else mode = this._isBallistic(hs, cab) ? 'ballistic' : 'air';
+    if (mode !== 'ballistic' && mode !== 'air') this.ballistic = false;
     if (mode !== this.mode) {
       this.prevMode = this.mode;
       this.mode = mode;
       this.modeTime = 0;
       this.modeChanged = true;
-      if (mode === 'ground' && ['air', 'flip', 'bullet', 'glide'].includes(this.prevMode)) {
+      if (mode === 'ground' && ['air', 'flip', 'bullet', 'glide', 'ballistic'].includes(this.prevMode)) {
         // pouso: a pelve desce com a velocidade do impacto e a mola segura (joelho dobra até ~90°)
         this.pelvisV = Math.min(this.pelvisV, -clamp(s.impact, 0, 30) * 0.22);
       }
-      if (mode === 'air') {
+      if (mode === 'ballistic') this.balLeg = Math.random() < 0.5 ? 0 : 1;
+      if (mode === 'air' && this.prevMode !== 'ballistic') {
         // saiu do chão (ou da parede) por um pulo: decolagem com extensão tripla
         const fromFeet = ['ground', 'wall', 'slide', 'crawl', 'latch', 'roll'].includes(this.prevMode);
         this.jumpKick = fromFeet && v.y > 4;
@@ -291,7 +299,7 @@ export class Animator {
     _m.makeBasis(_right, _up, _fwd);
     _qTarget.setFromRotationMatrix(_m);
     // inclina para dentro da curva (chão e planando)
-    const bankT = mode === 'ground' || mode === 'glide' || mode === 'slide' ? clamp(-Math.atan((hs * yawRate) / 26) * 0.7, -0.45, 0.45) : 0;
+    const bankT = mode === 'ground' || mode === 'glide' || mode === 'slide' || mode === 'ballistic' ? clamp(-Math.atan((hs * yawRate) / 26) * 0.7, -0.45, 0.45) : 0;
     this.bank += (bankT - this.bank) * damp(8, dt);
     _q.setFromAxisAngle(_fwd, -this.bank);
     _qTarget.premultiply(_q);
@@ -475,6 +483,13 @@ export class Animator {
         poseRate = 20;
         break;
       }
+      case 'ballistic': {
+        // voo balístico (depois do bullet jump, de soltar o balanço/gancho ou de um pulo correndo
+        // muito rápido): o corpo deita ao longo da trajetória, como um mergulhador/super-herói
+        poseRate = 9;
+        _q2.copy(this._ballisticPose(set, spine, v, hs, p, physics));
+        break;
+      }
       case 'glide': {
         _q2.setFromAxisAngle(_a.set(1, 0, 0), 1.05);
         for (const a of A) {
@@ -557,7 +572,7 @@ export class Animator {
     // camada de combate (golpes, escudo, mira): só braços e tronco, por cima da pose do modo
     if (pl.combatPose) pl.combatPose(rig, dt, mode);
     if (pivotSnap) rig.pivot.quaternion.copy(_q2);
-    else rig.pivot.quaternion.slerp(_q2, damp(mode === 'bullet' ? 25 : 10, dt));
+    else rig.pivot.quaternion.slerp(_q2, damp(mode === 'bullet' ? 25 : mode === 'ballistic' ? 7 : 10, dt));
     if (mode !== 'bullet') this.spin = 0;
     rig.pivot.position.y += (pivotH - rig.pivot.position.y) * (pivotSnap ? 1 : damp(14, dt));
 
@@ -666,6 +681,8 @@ export class Animator {
     // ---- 5. limites anatômicos (por último) ----
     this.stats.limit = rig.clampAll([this.handW[0] > 0.01, this.handW[1] > 0.01]);
     rig.root.updateMatrixWorld(true);
+    // mira (IK do tronco e dos braços para o cano apontar para o alvo): depois dos limites
+    if (pl.combatAim) pl.combatAim(rig, dt, mode);
 
     // métricas para os testes: erro do pé em relação ao alvo e escorregão no apoio
     let slip = 0;
@@ -735,6 +752,158 @@ export class Animator {
     spine(P[12] * D2R);
     set(rig.neck, P[13] * D2R, 0, 0, 'XYZ');
     return kick;
+  }
+
+  // ---------------- tecidos ----------------
+  _bodySpheres() {
+    const rig = this.rig;
+    const b = rig.clothBulk ?? 1;
+    const S = (this._spheres ??= Array.from({ length: 7 }, () => ({ c: new Vector3(), r: 0.1 })));
+    const at = (k, bone, x, y, z, r) => {
+      bone.localToWorld(S[k].c.set(x, y, z));
+      S[k].r = r * b;
+    };
+    at(0, rig.chest, 0, 0.13, 0.0, 0.22);
+    at(1, rig.spine1, 0, 0.04, 0, 0.18);
+    at(2, rig.hips, 0, -0.03, 0, 0.18);
+    at(3, rig.legs[0].thigh, 0, -0.22, 0, 0.11);
+    at(4, rig.legs[1].thigh, 0, -0.22, 0, 0.11);
+    at(5, rig.legs[0].shin, 0, -0.18, 0, 0.09);
+    at(6, rig.legs[1].shin, 0, -0.18, 0, 0.09);
+    return S;
+  }
+
+  _cloth(dt) {
+    const rig = this.rig;
+    const vel = this.player.velocity;
+    // nível de detalhe pela distância da câmera: longe simula mais barato; muito longe congela
+    const view = CLOTH_VIEW.pos;
+    const dist = view ? view.distanceTo(rig.root.position) : 0;
+    if (dist > 80 && this.clothInit) return;
+    this.clothInit = true;
+    const lod = dist > 22 ? 1 : 0;
+    const spheres = this._bodySpheres();
+    // cachecol
+    if (rig.scarfVisible !== false) {
+      rig.scarfAnchor.getWorldPosition(this._scarfBase);
+      this._scarfRight.set(1, 0, 0).applyQuaternion(rig.root.quaternion);
+      for (const sc of this.scarf) {
+        sc.cloth.spheres = spheres.slice(0, 3);
+        sc.cloth.update(dt, vel, null, lod);
+      }
+    }
+    // capa: a aparência deixa em rig.clothSpec onde prender (contêiner no peito) e o material
+    const spec = rig.clothSpec ?? null;
+    if (spec !== this.cloakSpec) {
+      this.cloak?.dispose();
+      this.cloak = null;
+      this.cloakSpec = spec;
+      if (spec) {
+        const w = spec.width * (rig.clothBulk ?? 1);
+        const holder = spec.holder;
+        this.cloak = new Cloth({
+          cols: 13, rows: 22, width: w, length: spec.length, taper: 1.3, inertia: 0.74, drag: 1.5, flutter: 0.8,
+          iterations: 4, material: spec.material,
+          // linha dos ombros, curvada para a frente nas pontas (abraça os ombros)
+          pins: (c, out) => {
+            const u = (c / 12) * 2 - 1;
+            return holder.localToWorld(out.set(u * w * 0.5, 0, 0.07 * u * u));
+          },
+        });
+        this.fx.add(this.cloak.mesh);
+      }
+    }
+    if (this.cloak) {
+      // some junto com a peça do tronco (destruída/oculta) e com o personagem
+      let vis = true;
+      for (let o = spec.holder; o && vis; o = o.parent) vis = o.visible;
+      this.cloak.mesh.visible = vis;
+      if (vis) {
+        this.cloak.spheres = spheres;
+        this.cloak.update(dt, vel, null, lod);
+      }
+    }
+  }
+
+  // histerese pela velocidade horizontal: entra acima de 18 m/s, sai abaixo de 12 m/s
+  _isBallistic(hs, cab) {
+    if (cab.active) this.ballistic = false;
+    else if (!this.ballistic && hs > 18) this.ballistic = true;
+    else if (this.ballistic && hs < 12) this.ballistic = false;
+    return this.ballistic;
+  }
+
+  // pose do voo balístico. Devolve a rotação do pivô (inclinação do corpo).
+  //  subindo: corpo alinhado ao vetor velocidade, braços colados para trás, um joelho dobrado
+  //  no alto: quase horizontal, peito aberto, braços abertos, uma perna estendida para trás
+  //  caindo: mergulho (cabeça um pouco abaixo), braços à frente; perto do chão desdobra para o pouso
+  _ballisticPose(set, spine, v, hs, p, physics) {
+    const rig = this.rig;
+    const el = Math.atan2(v.y, Math.max(hs, 0.01));
+    const aligned = Math.PI / 2 - el; // 0 = de pé, PI/2 = deitado na horizontal
+    const sp = clamp((hs - 12) / 20, 0, 1);
+    let pitch = v.y >= 0 ? clamp(aligned, 0.96, 1.48) : clamp(1.48 + (aligned - Math.PI / 2) * 0.55, 1.2, 1.9);
+    pitch *= 0.8 + 0.2 * sp;
+    // previsão do pouso: tempo até o chão com a gravidade
+    const below = p.y - physics.floorAt(p.x, p.z, p.y + 0.2).y;
+    const g = Math.abs(P.gravity ?? 26);
+    const tg = (v.y + Math.sqrt(Math.max(0, v.y * v.y + 2 * g * Math.max(0, below)))) / g;
+    const land = 1 - smooth(clamp((tg - 0.1) / 0.3, 0, 1));
+    pitch *= 1 - land;
+    this.balLand = land;
+
+    // mistura das três poses pela velocidade vertical
+    const r = clamp(v.y / 14, -1, 1);
+    const up = Math.max(0, r);
+    const dn = Math.max(0, -r);
+    const lv = 1 - up - dn;
+    const t = this.modeTime;
+    const j = this.balLeg ?? 0;
+    const wob = Math.sin(t * 3.1);
+    for (let i = 0; i < 2; i++) {
+      const l = rig.legs[i];
+      const tuck = i === j;
+      // [coxa, joelho, pé] por pose
+      const th = up * (tuck ? -1.25 : 0.12) + lv * (tuck ? -0.75 : 0.28) + dn * (tuck ? -0.35 : 0.18);
+      const sh = up * (tuck ? 1.75 : 0.25) + lv * (tuck ? 1.35 : 0.45) + dn * (tuck ? 0.75 : 0.3);
+      set(l.thigh, th + wob * 0.06 * (tuck ? 1 : -1), 0, l.s * (0.08 + lv * 0.1));
+      set(l.shin, sh);
+      set(l.foot, 0.75);
+      const a = rig.arms[i];
+      const lead = i !== j; // braço do lado da perna estendida vai à frente no mergulho
+      const fl = up * 0.5 + lv * -0.35 + dn * (lead ? -2.5 : 0.35);
+      const ab = up * 0.22 + lv * 1.15 + dn * (lead ? 0.25 : 0.5);
+      const fo = up * -0.15 + lv * -0.45 + dn * (lead ? -0.2 : -0.5);
+      set(a.upper, fl, 0, a.s * ab);
+      set(a.fore, fo);
+      set(a.hand, up * 0.3);
+    }
+    // costas arqueadas (peito aberto) no alto; cabeça olhando para onde vai
+    spine(up * -0.05 + lv * -0.2 + dn * -0.08);
+    const look = -clamp(pitch - 0.6, 0, 1.2);
+    set(rig.neck, look * 0.55, 0, 0, 'XYZ');
+    set(rig.head, look * 0.45, 0, 0, 'XYZ');
+    // pouso: pernas à frente e tronco sobe (a mesma pose do pulo comum)
+    if (land > 0) {
+      for (let i = 0; i < 2; i++) {
+        const l = rig.legs[i];
+        const a = rig.arms[i];
+        const k = AIR.land;
+        this._mixJoint(l.thigh, -k[i * 3] * D2R, 0, l.s * 0.06, land);
+        this._mixJoint(l.shin, k[i * 3 + 1] * D2R, 0, 0, land);
+        this._mixJoint(l.foot, k[i * 3 + 2] * D2R, 0, 0, land);
+        this._mixJoint(a.upper, -k[6 + i * 3] * D2R, 0, a.s * k[8 + i * 3] * D2R, land);
+        this._mixJoint(a.fore, -k[7 + i * 3] * D2R, 0, 0, land);
+      }
+      for (const b of [rig.spine0, rig.spine1, rig.chest, rig.neck, rig.head]) this.targets.get(b).slerp(b.userData.restQ, land);
+    }
+    // inclinação para a frente ao longo da trajetória (o rolamento na curva vem do bank da raiz)
+    return _qBal.setFromAxisAngle(_X, pitch);
+  }
+
+  _mixJoint(j, x, y, z, w) {
+    _qMix.setFromEuler(_e.set(x, y, z, 'XZY'));
+    this.targets.get(j).slerp(_qMix, w);
   }
 
   _tuck(set, spine) {
@@ -1015,62 +1184,8 @@ export class Animator {
   _updateFx(dt, mode, physics) {
     const rig = this.rig;
     const pl = this.player;
-    // cachecol (verlet)
-    rig.scarfAnchor.getWorldPosition(_a);
-    _right.set(1, 0, 0).applyQuaternion(rig.root.quaternion);
-    const h = Math.min(dt, 1 / 30) / 2;
-    for (const sc of this.scarf) {
-      const pts = sc.pts;
-      _b.copy(_a).addScaledVector(_right, sc.s * 0.04);
-      if (!sc.init || pts[0].p.distanceTo(_b) > 3) {
-        for (let i = 0; i < pts.length; i++) {
-          pts[i].p.copy(_b).y -= i * 0.08;
-          pts[i].o.copy(pts[i].p);
-        }
-        sc.init = true;
-      }
-      for (let sub = 0; sub < 2; sub++) {
-        pts[0].p.copy(_b);
-        pts[0].o.copy(_b);
-        for (let i = 1; i < pts.length; i++) {
-          const q = pts[i];
-          _v.subVectors(q.p, q.o).multiplyScalar(0.96);
-          q.o.copy(q.p);
-          q.p.add(_v);
-          q.p.y -= 5 * h * h;
-          q.p.x += Math.sin(performance.now() * 0.003 + i) * 0.0004;
-        }
-        for (let it = 0; it < 4; it++) {
-          for (let i = 1; i < pts.length; i++) {
-            const a = pts[i - 1].p;
-            const b = pts[i].p;
-            _v.subVectors(b, a);
-            const d = _v.length() || 1e-6;
-            const corr = (d - 0.08) / d;
-            if (i === 1) b.addScaledVector(_v, -corr);
-            else {
-              a.addScaledVector(_v, corr * 0.5);
-              b.addScaledVector(_v, -corr * 0.5);
-            }
-          }
-          // não atravessa o tronco
-          rig.chest.getWorldPosition(_c);
-          for (let i = 1; i < pts.length; i++) {
-            _v.subVectors(pts[i].p, _c);
-            const d = _v.length();
-            if (d < 0.22 && d > 1e-6) pts[i].p.addScaledVector(_v, (0.22 - d) / d);
-          }
-        }
-      }
-      for (let i = 0; i < sc.segs.length; i++) {
-        const m = sc.segs[i];
-        const a = pts[i].p;
-        const b = pts[i + 1].p;
-        m.position.addVectors(a, b).multiplyScalar(0.5);
-        m.scale.z = Math.max(0.01, a.distanceTo(b));
-        m.lookAt(b);
-      }
-    }
+    // tecidos: cachecol e capa (verlet com vento relativo e colisão com o corpo)
+    this._cloth(dt);
 
     // cabos
     const cab = pl.cables;

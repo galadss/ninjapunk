@@ -36,7 +36,7 @@ export const HEADS = [
   { id: 'chrome', torso: 'chrome', name: 'Cromo Overdrive', mods: { vit: 1 }, desc: 'Crânio cromado de olhos vermelhos.',
     ability: { name: 'Overdrive', desc: '+30% de dano e +15% de velocidade por 6 s.', cd: 18, fx: { type: 'buff', damage: 1.3, speed: 1.15, dur: 6 } } },
   { id: 'mempo', torso: 'vest', name: 'Mempo Médico', mods: { end: 1 }, desc: 'Meia-máscara com filtros de ar.',
-    ability: { name: 'Respiro', desc: 'Recupera 30% da vida em 4 s e enche a stamina.', cd: 20, fx: { type: 'heal', pct: 0.3, dur: 4, stamina: 1 } } },
+    ability: { name: 'Respiro', desc: 'Recupera 30% da vida das peças em 4 s e enche a stamina.', cd: 50, fx: { type: 'heal', pct: 0.3, dur: 4, stamina: 1 } } },
   { id: 'holo', torso: 'haori', name: 'Holo Fantasma', mods: { foc: 1 }, desc: 'Projeção em grade no lugar do rosto.',
     ability: { name: 'Holograma', desc: 'Cria uma cópia sua que atrai os inimigos por 6 s.', cd: 16, fx: { type: 'decoy', dur: 6 } } },
   { id: 'kitsune', torso: 'coat', name: 'Kitsune', mods: { agi: 1 }, desc: 'Máscara de raposa com orelhas.',
@@ -56,7 +56,7 @@ export const ARMS_L = [
   { id: 'whip', name: 'Chicote Elétrico', mods: { agi: 1, foc: 1 }, desc: 'Cabo elétrico enrolado no braço.',
     ability: { name: 'Chicotada', desc: 'Atordoa todos à sua frente em 7 m.', cd: 9, fx: { type: 'nova', radius: 7, dmg: 14, stun: 1.1, cone: 1.2 } } },
   { id: 'medic', name: 'Injetor Médico', mods: { vit: 1 }, desc: 'Braço com seringas e cápsulas.',
-    ability: { name: 'Injeção', desc: 'Recupera 25% da vida na hora.', cd: 16, fx: { type: 'heal', pct: 0.25 } } },
+    ability: { name: 'Injeção', desc: 'Recupera 25% da vida das peças na hora.', cd: 40, fx: { type: 'heal', pct: 0.25 } } },
   { id: 'mines', name: 'Lança-minas', mods: { end: 1 }, desc: 'Tambor de minas no antebraço.',
     ability: { name: 'Minas', desc: 'Espalha 3 minas de proximidade (30 de dano).', cd: 12, fx: { type: 'mine', count: 3, dmg: 30, radius: 3 } } },
   { id: 'grapple', name: 'Gancho de Arraste', mods: { agi: 1 }, desc: 'Arpão com guincho no antebraço.',
@@ -68,7 +68,7 @@ export const ARMS_L = [
   { id: 'deflector', name: 'Defletor', mods: { def: 1, foc: 1 }, desc: 'Anel de campo de força.',
     ability: { name: 'Refletir', desc: 'Devolve os projéteis que te acertarem por 3 s.', cd: 12, fx: { type: 'reflect', dur: 3 } } },
   { id: 'drone', name: 'Drone de Suporte', mods: { foc: 1 }, desc: 'Drone acoplado ao ombro.',
-    ability: { name: 'Drone', desc: 'O drone voa ao seu lado por 12 s curando 4 de vida/s.', cd: 20, fx: { type: 'drone', dur: 12, heal: 4 } } },
+    ability: { name: 'Drone', desc: 'O drone voa ao seu lado por 12 s curando 4 de vida/s.', cd: 50, fx: { type: 'drone', dur: 12, heal: 4 } } },
 ];
 
 export const ARMS_R = [
@@ -118,6 +118,25 @@ export const LEGS = [
   { id: 'jet', name: 'Pernas Foguete', mods: { str: 1 }, desc: 'Foguetes nas panturrilhas.', move: {},
     ability: { name: 'Míssil Humano', desc: 'Voa 25 m para a frente.', cd: 10, fx: { type: 'leap', up: 12, fwd: 30 } } },
 ];
+
+// Stats próprios de cada peça: [vida, armadura, peso]. A vida é a do corpo Médio com Vida 5 (Vida e
+// tipo de corpo multiplicam); a armadura soma com Defesa e corpo só naquela peça; o peso total muda a
+// velocidade (12 = neutro). A cabeça leva o tronco junto: é o núcleo, e se ela cair o robô cai.
+// Uma peça destruída (fora a cabeça) vira só a armação: perde habilidade, bônus e (pernas) mobilidade.
+export const PART_KEYS = ['head', 'armL', 'armR', 'legs'];
+export const PART_NAMES = { head: 'Cabeça', armL: 'Braço esq.', armR: 'Braço dir.', legs: 'Pernas' };
+const PART_STATS = {
+  head: { kage: [110, 4, 3], oni: [120, 6, 4], kabuto: [135, 10, 5], hood: [95, 2, 2], chrome: [125, 6, 4], mempo: [105, 4, 3], holo: [95, 2, 2], kitsune: [100, 3, 2], tactical: [120, 8, 4], mohawk: [115, 5, 3] },
+  armL: { tower: [100, 12, 5], magnet: [75, 4, 3], whip: [65, 2, 2], medic: [70, 3, 3], mines: [75, 5, 3], grapple: [65, 3, 2], cryo: [80, 6, 3], smoke: [65, 2, 2], deflector: [80, 8, 3], drone: [70, 3, 3] },
+  armR: { buster: [75, 4, 3], saber: [65, 3, 2], drill: [85, 8, 4], missile: [70, 4, 3], rocketfist: [75, 5, 3], gatling: [75, 5, 4], chainsaw: [80, 6, 4], hammerfist: [95, 10, 5], claw: [60, 2, 2], railarm: [65, 3, 3] },
+  legs: { dash: [85, 4, 3], spring: [80, 3, 3], hover: [75, 3, 2], tank: [125, 12, 6], raptor: [70, 2, 2], magboots: [90, 6, 3], roller: [80, 3, 2], silent: [70, 2, 2], anchor: [110, 10, 5], jet: [85, 5, 4] },
+};
+for (const [slot, list] of [['head', HEADS], ['armL', ARMS_L], ['armR', ARMS_R], ['legs', LEGS]]) {
+  for (const part of list) {
+    const [hp, armor, wt] = PART_STATS[slot][part.id] ?? [80, 4, 3];
+    Object.assign(part, { hp, armor, wt });
+  }
+}
 
 // Corpo a corpo. kind: perfil de ataque usado pelo combate. range: alcance do golpe leve (m). speed: golpes/s base.
 export const MELEE = [
@@ -377,7 +396,7 @@ export const ACCESSORIES = [
   },
   {
     id: 'amulet', name: 'Amuleto Kitsune', mods: { vit: 1, foc: 1 }, fx: {},
-    active: { name: 'Cura', desc: 'Recupera 35% da vida.', cd: 20 },
+    active: { name: 'Cura', desc: 'Recupera 35% da vida das peças.', cd: 50 },
   },
 ];
 

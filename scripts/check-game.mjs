@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { ACCESSORIES, ARMS, ARMS_L, ARMS_R, BODIES, CATALOG, HEADS, LEGS, LONGGUNS, MELEE, SIDEARMS } from '../src/game/catalog.js';
 const WEAPONS = MELEE;
-import { Fighter } from '../src/game/combat/fighter.js';
-import { SupplyDirector, applySupply } from '../src/game/supply.js';
+import { BROKEN_TO_HEAD, Fighter, PARTS } from '../src/game/combat/fighter.js';
+import { PART_LISTS, SupplyDirector, applySupply, partInfo } from '../src/game/supply.js';
 import { World } from '../src/world/terrain/world.js';
 import { CONFIG } from '../src/config.js';
 import { ATTR_BUDGET, computeStats, defaultProfile, pointsLeft, sanitizeProfile } from '../src/game/stats.js';
@@ -198,5 +198,75 @@ t('caixas de suprimento: nas calçadas, pegar, reaparecer, lançamento aéreo', 
   applySupply(f, 'heal');
   f.update(3.1);
   assert.ok(f.hp > 10 + f.maxHp * 0.3);
+});
+
+t('peças: vida e armadura próprias, cabeça zerada mata, peça quebrada vira esqueleto', () => {
+  for (const x of [...HEADS, ...ARMS, ...LEGS]) assert.ok(x.hp > 0 && x.armor >= 0 && x.wt > 0, x.id);
+  const p = defaultProfile();
+  const s = computeStats(p);
+  for (const k of PARTS) assert.ok(s.partHp[k] > 0 && s.partRed[k] > 0 && s.partRed[k] < 1, k);
+  assert.equal(s.hp, PARTS.reduce((t, k) => t + s.partHp[k], 0));
+  const tank = computeStats({ ...p, look: { ...p.look, legs: 'tank' } });
+  const raptor = computeStats({ ...p, look: { ...p.look, legs: 'raptor' } });
+  assert.ok(tank.partHp.legs > raptor.partHp.legs && tank.partRed.legs > raptor.partRed.legs, 'pernas diferentes');
+  assert.ok(tank.weight > raptor.weight, 'peso');
+  const f = new Fighter('a', 'A');
+  f.setStats(s);
+  // tiro no braço só tira do braço
+  const head0 = f.part.head.hp;
+  let r = f.takeHit({ dmg: 30, kind: 'shot', part: 'armR' });
+  assert.ok(r.dealt > 0 && f.part.armR.hp < f.part.armR.max && f.part.head.hp === head0, 'braço');
+  // quebra o braço
+  r = f.takeHit({ dmg: 9999, kind: 'shot', part: 'armR' });
+  assert.ok(f.broken('armR') && r.partsBroken?.includes('armR') && !r.killed && f.partsDirty, 'quebrou');
+  // golpe no esqueleto: metade passa para a cabeça (sem armadura de buffs: compara com a do núcleo)
+  const h1 = f.part.head.hp;
+  r = f.takeHit({ dmg: 40, kind: 'shot', part: 'armR' });
+  const exp = 40 * BROKEN_TO_HEAD * (1 - s.partRed.head);
+  assert.ok(Math.abs(h1 - f.part.head.hp - exp) < 0.01, `metade para a cabeça ${h1 - f.part.head.hp} vs ${exp}`);
+  // stats sem o braço: sem habilidade 3; pernas quebradas deixam lento
+  const sb = computeStats(p, f.brokenSet());
+  assert.equal(sb.abilities[3], null);
+  assert.ok(computeStats(p, { legs: true }).moveSpeed < s.moveSpeed * 0.8 && computeStats(p, { legs: true }).abilities[4] === null);
+  // cura não volta peça quebrada
+  f.heal(9999);
+  assert.ok(f.broken('armR') && f.part.head.hp === f.part.head.max, 'cura');
+  // troca: peça nova entra cheia
+  f.setStats(computeStats(p, {}), 'armR');
+  assert.ok(f.part.armR.hp === f.part.armR.max && !f.broken('armR'), 'troca');
+  // área divide entre as 4
+  const before = PARTS.map((k) => f.part[k].hp);
+  f.takeHit({ dmg: 40, kind: 'aoe', part: 'split' });
+  assert.ok(PARTS.every((k, i) => f.part[k].hp < before[i]), 'área');
+  // cabeça zerada: morre
+  r = f.takeHit({ dmg: 99999, kind: 'shot', part: 'head' });
+  assert.ok(r.killed && f.dead && f.hp > 0, 'cabeça mata (as outras peças continuam com vida)');
+  f.respawn();
+  assert.ok(!f.dead && PARTS.every((k) => f.part[k].hp === f.part[k].max), 'renasce inteiro');
+  // curas com recarga longa
+  assert.ok(HEADS.find((x) => x.id === 'mempo').ability.cd >= 45 && ARMS_L.find((x) => x.id === 'medic').ability.cd >= 35 && ARMS_L.find((x) => x.id === 'drone').ability.cd >= 45);
+});
+
+t('peças nos drops: lançamento traz peça, só troca segurando perto', () => {
+  const world = new World(1234);
+  const sd = new SupplyDirector(world, 1234, { scale: CONFIG.worldScale ?? 1 });
+  const me = { x: 10, z: 10 };
+  for (let i = 0; i < 40 && ![...sd.boxes.values()].some((b) => b.kind === 'part'); i++) {
+    sd.nextDrop = 0;
+    sd.update(0.1, [me]);
+  }
+  const part = [...sd.boxes.values()].find((b) => b.kind === 'part');
+  assert.ok(part && partInfo(part.part), 'lançamento com peça');
+  part.fall = 0;
+  assert.equal(sd.tryPick('me', part.x, part.z), null, 'encostar não pega peça');
+  assert.equal(sd.pickById('me', part.id, part.x, part.z), null, 'pick não pega peça');
+  assert.equal(sd.takePart('me', part.id, part.x + 9, part.z), null, 'longe não troca');
+  const got = sd.takePart('me', part.id, part.x + 1, part.z);
+  assert.ok(got && !sd.boxes.has(part.id), 'troca');
+  const p = defaultProfile();
+  sd.dropLoot(0, 0, p);
+  const dropped = [...sd.boxes.values()].filter((b) => b.kind === 'part');
+  assert.ok(dropped.some((b) => p.look[b.part.slot] === b.part.id), 'quem cai larga uma peça dele');
+  for (const [slot, list] of Object.entries(PART_LISTS)) assert.equal(list.length, 10, slot);
 });
 console.log(`${n} testes ok`);

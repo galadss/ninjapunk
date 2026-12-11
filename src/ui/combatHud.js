@@ -1,5 +1,7 @@
 import { Vector3 } from 'three';
 import { glyph } from '../player/gamepad.js';
+import { PART_NAMES } from '../game/catalog.js';
+import { partInfo } from '../game/supply.js';
 
 // HUD de combate: mira central, vida e escudo, armas (munição/calor/recarga), barra de habilidades
 // com os botões do dispositivo em uso, placas de nome sobre os inimigos, marcador de acerto, trava,
@@ -10,6 +12,7 @@ const SLOT_NAME = { melee: 'Corpo a corpo', sidearm: 'Pistola', longgun: 'Pesada
 const AB_KEYS = [1, 2, 3, 4, 'Z', 'X'];
 const AB_ACTION = { 1: 'a1', 2: 'a2', 3: 'a3', 4: 'a4', Z: 'aZ', X: 'aX' };
 const AB_SRC = { 1: 'Cabeça', 2: 'Braço esq.', 3: 'Braço dir.', 4: 'Pernas', Z: 'Arma', X: 'Acessório' };
+const PART_ROWS = [['head', 'CABEÇA'], ['armL', 'B. ESQ'], ['armR', 'B. DIR'], ['legs', 'PERNAS']];
 
 const h = (tag, cls, parent, html = '') => {
   const e = document.createElement(tag);
@@ -29,7 +32,14 @@ export class CombatHud {
     // vida e escudo
     const vit = h('div', 'vitals', this.root);
     this.nameEl = h('div', 'vname', vit);
-    this.hpBar = h('div', 'vbar hp', vit, '<div class="fill"></div><span></span>');
+    // vida por peça: cabeça (núcleo: zerou, caiu) em cima, braços e pernas embaixo
+    this.partEls = {};
+    const pg = h('div', 'vparts', vit);
+    for (const [k, label] of PART_ROWS) {
+      const e = h('div', `vbar hp part-${k}`, pg, `<div class="fill"></div><span><b>${label}</b> <em></em></span>`);
+      this.partEls[k] = { e, fill: e.firstChild, txt: e.querySelector('em'), last: '' };
+    }
+    this.hpBar = this.partEls.head.e;
     this.shBar = h('div', 'vbar sh', vit, '<div class="fill"></div><span></span>');
     this.statusEl = h('div', 'vstatus', vit);
     // armas
@@ -48,6 +58,8 @@ export class CombatHud {
       this.abs[k] = { e, cd: e.querySelector('.cd'), key: e.querySelector('kbd'), name: e.querySelector('.an'), src: e.querySelector('.as'), t: e.querySelector('.at') };
     }
     this.toastEl = h('div', 'ctoast', this.root);
+    this.promptEl = h('div', 'partprompt', this.root);
+    this.promptKey = null;
     this.feed = h('div', 'killfeed', this.root);
     this.deathEl = h('div', 'death', this.root, '<div class="dt">DERROTADO</div><div class="ds"></div>');
     this.hurtEl = h('div', 'hurtfx', this.root);
@@ -70,6 +82,33 @@ export class CombatHud {
     this.toastEl.textContent = text;
     this.toastEl.classList.add('on');
     this.toastT = 1.2;
+  }
+
+  // aviso de peça no chão ao alcance: o que é, o que sai e os stats
+  _prompt(box, a, device) {
+    const key = box ? `${box.id}|${device}|${a.kit?.look?.[box.part?.slot]}` : null;
+    if (key === this.promptKey) return;
+    this.promptKey = key;
+    const info = box && partInfo(box.part);
+    if (!info) {
+      this.promptEl.classList.remove('on');
+      return;
+    }
+    const slot = box.part.slot;
+    const cur = partInfo({ slot, id: a.kit?.look?.[slot] });
+    const btn = `<kbd>${device === 'kbm' ? 'F' : glyph(device, 'swapPart')}</kbd>`;
+    const same = cur && cur.id === info.id;
+    const cmp = (v, w) => (w == null || v === w ? '' : v > w ? ' up' : ' down');
+    this.promptEl.innerHTML = `<div class="pt">${PART_NAMES[slot].toUpperCase()} · <b>${esc(info.name)}</b></div>
+      <div class="ps"><span class="${cmp(info.hp, cur?.hp)}">vida ${info.hp}</span><span class="${cmp(info.armor, cur?.armor)}">armadura ${info.armor}</span><span class="${cmp(-info.wt, -(cur?.wt ?? info.wt))}">peso ${info.wt}</span></div>
+      <div class="pa">${info.ability ? `${esc(info.ability.name)}: ${esc(info.ability.desc)}` : ''}</div>
+      <div class="pk">${same ? 'mesma peça · segure ' + btn + ' para trocar e renovar a vida' : `segure ${btn} para trocar${cur ? ` (sai ${esc(cur.name)})` : ''}`}</div>`;
+    this.promptEl.classList.add('on');
+  }
+
+  partSwapped(part) {
+    const info = partInfo(part);
+    if (info) this.toast(`NOVA PEÇA: ${info.name.toUpperCase()} (vida cheia)`);
   }
 
   flashSlot(slot) {
@@ -111,10 +150,19 @@ export class CombatHud {
 
     if (device !== this.device) this._relabel(device, f);
     this.nameEl.textContent = f.name;
-    const hpk = f.hp / f.maxHp;
-    this.hpBar.firstChild.style.width = `${(hpk * 100).toFixed(1)}%`;
-    this.hpBar.lastChild.textContent = `${Math.ceil(f.hp)} / ${f.maxHp}${f.absorb > 0 ? ` +${Math.ceil(f.absorb)}` : ''}`;
-    this.hpBar.classList.toggle('low', hpk < 0.3);
+    for (const [k] of PART_ROWS) {
+      const p = f.part[k];
+      const el = this.partEls[k];
+      const kk = p.max ? p.hp / p.max : 0;
+      const broken = k !== 'head' && p.hp <= 0;
+      el.fill.style.width = `${(kk * 100).toFixed(1)}%`;
+      const t = broken ? 'ESQUELETO · sem habilidade' : `${Math.ceil(p.hp)} / ${p.max}${k === 'head' && f.absorb > 0 ? ` +${Math.ceil(f.absorb)}` : ''}`;
+      if (t !== el.last) el.txt.textContent = el.last = t;
+      el.e.classList.toggle('low', !broken && kk < 0.3);
+      el.e.classList.toggle('broken', broken);
+    }
+    const hpk = f.part.head.max ? f.part.head.hp / f.part.head.max : 0;
+    this._prompt(combat.partNear, a, device);
     this.shBar.firstChild.style.width = `${(f.shield * 100).toFixed(1)}%`;
     this.shBar.lastChild.textContent = f.shieldLock > 0 ? 'ESCUDO QUEBRADO' : f.shieldUp ? (f.shieldT <= 0.2 ? 'PARRY' : 'ESCUDO') : 'ESCUDO';
     this.shBar.classList.toggle('up', f.shieldUp);
@@ -239,11 +287,12 @@ export class CombatHud {
       if (_v.z > 1) continue;
       let p = this.plates[n];
       if (!p) {
-        p = h('div', 'plate', this.plateLayer, '<div class="pn"></div><div class="ph"><i></i></div><div class="ps"><i></i></div>');
+        p = h('div', 'plate', this.plateLayer, '<div class="pn"></div><div class="ph"><i></i></div><div class="ps"><i></i></div><div class="pp"></div>');
         this.plates[n] = p;
         p._n = p.querySelector('.pn');
         p._h = p.querySelector('.ph i');
         p._s = p.querySelector('.ps i');
+        p._p = p.querySelector('.pp');
       }
       n++;
       const f = o.fighter;
@@ -252,7 +301,12 @@ export class CombatHud {
       p.classList.toggle('locked', me.lock === o);
       p.style.transform = `translate(${((_v.x + 1) / 2) * w}px, ${((1 - _v.y) / 2) * hh}px) translate(-50%, -100%) scale(${Math.max(0.6, Math.min(1, 14 / dist))})`;
       if (p._n.textContent !== f.name) p._n.textContent = f.name;
-      p._h.style.width = `${((f.hp / f.maxHp) * 100).toFixed(0)}%`;
+      p._h.style.width = `${((f.part.head.hp / Math.max(1, f.part.head.max)) * 100).toFixed(0)}%`;
+      const pips = `${f.broken('armL') ? 0 : 1}${f.broken('armR') ? 0 : 1}${f.broken('legs') ? 0 : 1}`;
+      if (p._pips !== pips) {
+        p._pips = pips;
+        p._p.innerHTML = [...pips].map((c) => `<i class="${c === '1' ? '' : 'off'}"></i>`).join('');
+      }
       p._s.style.width = `${(f.shield * 100).toFixed(0)}%`;
     }
     for (let i = n; i < this.plates.length; i++) this.plates[i].style.display = 'none';

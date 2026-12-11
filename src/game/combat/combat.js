@@ -1,7 +1,9 @@
 import { Vector3 } from 'three';
-import { setActiveWeapon } from '../../player/appearance.js';
+import { applyAppearance, setActiveWeapon, setPartBroken } from '../../player/appearance.js';
+import { PART_NAMES } from '../catalog.js';
+import { computeStats, movementMods } from '../stats.js';
 import { CombatPose } from './combatPose.js';
-import { Fighter, SLOTS } from './fighter.js';
+import { Fighter, PARTS, SLOTS } from './fighter.js';
 import { COLORS, CombatFx } from './fx.js';
 
 // Sistema de combate: lutadores (jogador local e bots, depois os jogadores remotos), golpes corpo a
@@ -91,6 +93,10 @@ export class Actor {
     this.pose = new CombatPose(this);
     this.color = opts.color ?? COLORS.enemy;
     this.spawnAt = new Vector3();
+    // montagem: profile = a da Oficina; kit = a da partida (com peças trocadas nos drops)
+    this.profile = opts.profile ?? null;
+    this.kit = this.profile ? structuredClone(this.profile) : null;
+    this.shownBroken = {};
   }
   get pos() {
     return this.player.position;
@@ -128,6 +134,9 @@ export class CombatSystem {
     this.time = 0;
     this.onKill = null;
     this.net = null; // multiplayer: NetGame (avisa dano/morte da vítima local, atordoamento do aparar)
+    this.partNear = null; // peça no chão ao alcance do jogador local (main/NetGame preenchem)
+    this.fT = 0;
+    this.fUsed = false;
   }
 
   // ---------- lutadores ----------
@@ -139,6 +148,7 @@ export class CombatSystem {
     a.gate = new GatedInput(a.input, a);
     a.spawnAt.copy(player.position);
     player.combatPose = (rig, dt, mode) => a.pose.apply(rig, dt, mode, opts.local ? this.camCtrl.pitch : a.remote ? a.netPitch : a.bot?.pitch ?? 0.1);
+    player.combatAim = (rig, dt, mode) => a.pose.aim(rig, dt, mode);
     setActiveWeapon(player.rig, f.slot);
     a.bubble = this.fx.prop('bubble', 0x40e8ff);
     a.bubble.visible = false;
@@ -154,10 +164,105 @@ export class CombatSystem {
     for (const o of this.actors) if (o.lock === a) o.lock = null;
   }
 
-  setStats(a, stats) {
-    a.fighter.setStats(stats);
+  setStats(a, stats, fresh = null) {
+    a.fighter.setStats(stats, fresh);
     a.baseMods = { ...a.player.mods };
     setActiveWeapon(a.player.rig, a.fighter.slot);
+  }
+
+  // nova montagem da Oficina (ou, no remoto, a montagem atual que ele mandou)
+  setProfile(a, profile, { appearance = true } = {}) {
+    a.profile = profile;
+    a.kit = structuredClone(profile);
+    if (appearance) applyAppearance(a.player.rig, a.kit, a.player.animator);
+    a.shownBroken = {};
+    this.refit(a);
+  }
+
+  // refaz stats (peças quebradas perdem bônus/habilidade, pernas quebradas deixam lento) e o visual
+  // (blindagem some, esqueleto aparece). fresh: peça recém-trocada, entra com vida cheia
+  refit(a, fresh = null) {
+    const f = a.fighter;
+    f.partsDirty = false;
+    if (!a.kit) return;
+    const broken = f.brokenSet();
+    if (fresh) delete broken[fresh];
+    const stats = computeStats(a.kit, broken);
+    a.player.setMods(movementMods(stats));
+    a.player.stats = stats;
+    a.stats = stats;
+    this.setStats(a, stats, fresh);
+    for (const k of PARTS) {
+      const b = !!broken[k];
+      if (!!a.shownBroken[k] !== b) setPartBroken(a.player.rig, k, b);
+      a.shownBroken[k] = b;
+    }
+    if (a.bot) a.bot.stats = stats;
+  }
+
+  // troca uma peça pela de um drop (slot: head|armL|armR|legs); devolve a peça que saiu
+  swapPart(a, slot, id) {
+    if (!a.kit || !PARTS.includes(slot)) return null;
+    const old = a.kit.look[slot];
+    if (old === id) return null;
+    a.kit.look[slot] = id;
+    applyAppearance(a.player.rig, a.kit, a.player.animator);
+    a.shownBroken = {};
+    this.refit(a, slot);
+    setActiveWeapon(a.player.rig, a.fighter.slot);
+    this.fx.burst(a.chest(_v), 1.4, COLORS.heal, 0.4, 0.4);
+    if (a.local) this.net?.sendKit?.(a.kit);
+    return old;
+  }
+
+  // onde o golpe pegou: tiro pela altura/lado do impacto, corpo a corpo pelo lado do atacante (com
+  // sorte), área e efeitos divididos entre as peças
+  _hitZone(tgt, h, src) {
+    if (h.part) return h.part;
+    if (h.kind === 'aoe' || h.kind === 'dot' || h.self) return 'split';
+    const pl = tgt.player;
+    const yaw = pl.faceYaw ?? pl.heading;
+    // o corpo olha para +Z local: frente = (sin, 0, cos); esquerda anatômica = (cos, 0, -sin)
+    const lx = Math.cos(yaw);
+    const lz = -Math.sin(yaw);
+    if (h.at) {
+      const H = 1.85 * tgt.bulk ** 0.3;
+      const dy = (h.at.y - tgt.pos.y) / H;
+      if (dy > 0.8) return 'head';
+      if (dy < 0.47) return 'legs';
+      const lat = (h.at.x - tgt.pos.x) * lx + (h.at.z - tgt.pos.z) * lz;
+      if (Math.abs(lat) > 0.4 * tgt.radius) return lat > 0 ? 'armL' : 'armR';
+      return 'head';
+    }
+    if (src && src !== tgt) {
+      const dx = src.pos.x - tgt.pos.x;
+      const dz = src.pos.z - tgt.pos.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const lat = (dx * lx + dz * lz) / d; // -1..1: de que lado o atacante está
+      const r = Math.random();
+      if (Math.abs(lat) > 0.45) {
+        if (r < 0.6) return lat > 0 ? 'armL' : 'armR';
+        if (r < 0.8) return 'head';
+        return 'legs';
+      }
+      if (r < 0.3) return 'armL';
+      if (r < 0.6) return 'armR';
+      if (r < 0.82) return 'head';
+      return 'legs';
+    }
+    return 'split';
+  }
+
+  _partsBroken(a, keys) {
+    const top = a.chest(_v).clone().setY(_v.y + 0.9);
+    for (const k of keys) {
+      this.fx.number(top, `${PART_NAMES[k].toUpperCase()} DESTRUÍDO`, 'broke');
+      this.fx.burst(a.chest(_v), 1.6, COLORS.fire, 0.35, 0.6);
+      if (a.local) {
+        this.hud?.toast(`${PART_NAMES[k].toUpperCase()} DESTRUÍDO: sem habilidade ${k === 'legs' ? 'e mais lento' : ''}`);
+        this.gamepad?.vibrate(0.8, 160);
+      }
+    }
   }
 
   enemies(a) {
@@ -186,7 +291,25 @@ export class CombatSystem {
       this.gUsed = false;
     }
     inp.takePress('KeyG');
-    if (inp.takePress('KeyF')) it.toggleMelee = true;
+    // F: toque alterna corpo a corpo; perto de uma peça no chão, segurar (0,45 s) troca a peça
+    if (this.partNear) {
+      if (inp.down('KeyF')) {
+        this.fT += dt;
+        if (this.fT >= 0.45 && !this.fUsed) {
+          it.swapPart = this.partNear;
+          this.fUsed = true;
+        }
+      } else {
+        if (this.fT > 0 && this.fT < 0.3) it.toggleMelee = true;
+        this.fT = 0;
+        this.fUsed = false;
+      }
+      inp.takePress('KeyF');
+    } else {
+      if (inp.takePress('KeyF')) it.toggleMelee = true;
+      this.fT = 0;
+      this.fUsed = false;
+    }
     if (inp.takePress('KeyC')) it.dodge = true;
     if (inp.takePress('Tab') || inp.takePress('Mouse1')) it.lock = true;
     for (const [code, k] of [['Digit1', 1], ['Digit2', 2], ['Digit3', 3], ['Digit4', 4], ['KeyZ', 'Z'], ['KeyX', 'X']]) if (inp.takePress(code)) it.abilities.push(k);
@@ -201,7 +324,7 @@ export class CombatSystem {
   }
 
   _blankIntent() {
-    return { attackHeld: false, attackPressed: false, shield: false, cycle: 0, toggleRanged: false, toggleMelee: false, reload: false, dodge: false, lock: false, abilities: [], move: new Vector3(), aim: new Vector3(), switchTo: null };
+    return { attackHeld: false, attackPressed: false, shield: false, cycle: 0, toggleRanged: false, toggleMelee: false, reload: false, dodge: false, lock: false, abilities: [], move: new Vector3(), aim: new Vector3(), switchTo: null, swapPart: null };
   }
 
   _aimFromCamera(a, out) {
@@ -272,6 +395,7 @@ export class CombatSystem {
       if (a.remote) this._netRefill(a);
       if (it) this._act(a, it, dt);
       const dot = a.fighter.update(dt);
+      if (a.fighter.partsDirty && !a.fighter.dead) this.refit(a);
       if (dot > 0.5 * dt && Math.random() < dt * 3) this.fx.number(a.chest(_v).setY(_v.y + 0.6), Math.ceil(dot / dt / 3).toString(), 'dot');
       if (a.fighter.dead && a.fighter.killedByDot) {
         a.fighter.killedByDot = false;
@@ -575,6 +699,8 @@ export class CombatSystem {
   }
 
   _muzzle(a, out) {
+    // com a arma na mão, a boca do cano de verdade (a camada de mira atualiza a cada quadro)
+    if (a.pose.muzzleOk) return out.copy(a.pose.muzzle);
     const pl = a.player;
     const yaw = pl.faceYaw ?? pl.heading;
     // mão direita, um pouco à frente do peito
@@ -705,7 +831,7 @@ export class CombatSystem {
       if (a.laser.target === hit) a.laser.t += 1 / w.rate;
       else a.laser = { target: hit, t: 0 };
       const ramp = 1 + Math.min(1, a.laser.t / 2);
-      this._damage(a, hit, { dmg: (dmg / w.rate) * ramp, kind: 'shot', parryable: false, quiet: true });
+      this._damage(a, hit, { dmg: (dmg / w.rate) * ramp, kind: 'shot', parryable: false, quiet: true, at: end });
     }
   }
 
@@ -880,7 +1006,7 @@ export class CombatSystem {
     this._damage(p.owner, a, {
       dmg: p.dmg, kind: 'shot', parryable: false, critMul: crit, shieldMul: o.shieldMul, shieldPierce: o.shieldPierce,
       poison: o.poison, burn: o.burn, burnDps: p.dmg * 0.6 + 3, stun: o.taser ? (inAir ? 1.5 : 0.8) : o.stun, slow: o.slow, slowDur: o.slowDur,
-      knock: o.knock ?? (o.size > 0.3 ? 4 : 0.6), dir: _d.clone(), quiet: o.flame,
+      knock: o.knock ?? (o.size > 0.3 ? 4 : 0.6), dir: _d.clone(), quiet: o.flame, at: hp.clone(),
     });
     if (!o.flame) this.fx.burst(hp, 0.3 + p.size, p.color, 0.15);
     if (o.chain) {
@@ -965,7 +1091,9 @@ export class CombatSystem {
       if (h.kind === 'melee') sf.stealthT = 0;
     }
     const f = tgt.fighter;
+    h.part = this._hitZone(tgt, h, src);
     const r = f.takeHit(h);
+    if (r.partsBroken && !r.killed) this._partsBroken(tgt, r.partsBroken);
     tgt.chest(_v);
     const top = _v.clone().setY(_v.y + 0.7);
     if (r.parried) {
@@ -1029,7 +1157,25 @@ export class CombatSystem {
     a.player.velocity.set(0, 0, 0);
     a.player.cables.detachAll();
     a.fighter.respawn();
+    this._resetKit(a);
     a.player.group.visible = true;
+  }
+
+  // renasce com a montagem da Oficina (as peças trocadas na partida ficam para trás)
+  _resetKit(a) {
+    if (!a.profile || a.remote) {
+      this.refit(a);
+      return;
+    }
+    const changed = JSON.stringify(a.kit?.look) !== JSON.stringify(a.profile.look);
+    if (changed) {
+      a.kit = structuredClone(a.profile);
+      applyAppearance(a.player.rig, a.kit, a.player.animator);
+      a.shownBroken = {};
+      if (a.local) this.net?.sendKit?.(a.kit);
+    }
+    this.refit(a);
+    a.fighter.respawn(); // vida cheia já com os máximos da montagem nova
   }
 
   // ---------- habilidades ----------
@@ -1087,8 +1233,8 @@ export class CombatSystem {
       case 'heal':
         if (fx.dur) {
           f.st.hot = fx.dur;
-          f.st.hotRate = (f.maxHp * fx.pct) / fx.dur;
-        } else this.fx.number(a.chest(_v).setY(_v.y + 0.7), `+${Math.round(f.heal(f.maxHp * fx.pct))}`, 'heal');
+          f.st.hotRate = (f.liveMaxHp * fx.pct) / fx.dur;
+        } else this.fx.number(a.chest(_v).setY(_v.y + 0.7), `+${Math.round(f.heal(f.liveMaxHp * fx.pct))}`, 'heal');
         if (fx.stamina) pl.state.stamina = 1;
         this.fx.burst(a.chest(_v), 1.4, COLORS.heal, 0.5, 0.5);
         return true;
