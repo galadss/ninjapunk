@@ -86,6 +86,9 @@ Em alta velocidade a física usa mais subpassos (no máximo 15 cm cada) para nã
 
 ## Online, Vercel e app Windows
 
-- Site: https://ninjapunk2.vercel.app (Vercel publica cada commit na `main`; o servidor multiplayer é a função `api/ws.js`).
-- Servidor local: `npm run server` (porta 8787, serve `dist/` e o WebSocket em `/api/ws`).
+- Site: https://ninjapunk2.vercel.app (Vercel publica cada commit na `main`).
+- As partidas rodam no PC de quem cria a sala (o mesmo GameServer de `server/room.js`, dentro da página). O Vercel só faz o lobby (`api/lobby.js`): lista as salas, troca a sinalização WebRTC e faz a ponte quando a conexão direta não passa. Se o anfitrião sair, o jogador que está há mais tempo na sala assume e a partida continua com placar e relógio. Código: `src/net/p2p.js`, `server/lobby.js`.
+- Com `REDIS_URL` (Upstash, pelo Marketplace do Vercel) as instâncias do lobby conversam entre si; sem ele tudo fica na memória de uma instância.
+- URL: `?p2p=relay` força a ponte, `?p2p=direct` nunca usa a ponte, `?lobby=wss://...` escolhe o lobby.
+- Servidor local: `npm run server` (porta 8787, serve `dist/`, o lobby em `/api/lobby` e o servidor antigo em `/api/ws`).
 - App Windows: `npm run app` abre no Electron; `npm run dist:win` gera o instalador. O GitHub Actions gera o instalador a cada commit na Release `latest`.

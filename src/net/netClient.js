@@ -17,6 +17,7 @@ export function serverUrl(params = new URLSearchParams(location.search)) {
 const TOKEN_KEY = 'ninjapunk.net.token';
 
 export class NetClient {
+  // url: endereço WebSocket, ou função que devolve um soquete com a mesma cara (p2p.js)
   constructor(url, hello) {
     this.url = url;
     this.hello = hello; // () => { name, profile, gen }
@@ -46,7 +47,7 @@ export class NetClient {
     this.closed = false;
     let ws;
     try {
-      ws = new WebSocket(this.url);
+      ws = typeof this.url === 'function' ? this.url() : new WebSocket(this.url);
     } catch (e) {
       this._emit('status', { status: 'erro', error: String(e) });
       return this._schedule();
@@ -65,9 +66,24 @@ export class NetClient {
       }
       this.send({ t: 'hello', v: PROTO, token, ...this.hello() });
       clearInterval(this._pingT);
-      this._pingT = setInterval(() => this.send({ t: 'ping', c: performance.now() }), 2000);
+      this._lastMsg = performance.now();
+      this._pingT = setInterval(() => {
+        // silêncio de 4,5 s (o pong vem a cada 2 s): o outro lado sumiu sem fechar (aba do anfitrião fechada)
+        if (performance.now() - this._lastMsg > 4500) {
+          const lost = ws.onclose;
+          ws.onclose = ws.onmessage = null;
+          try {
+            ws.close();
+          } catch {
+            /* já fechado */
+          }
+          return lost?.();
+        }
+        this.send({ t: 'ping', c: performance.now() });
+      }, 1500);
     };
     ws.onmessage = (e) => {
+      this._lastMsg = performance.now();
       let m;
       try {
         m = JSON.parse(e.data);

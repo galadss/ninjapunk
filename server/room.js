@@ -23,6 +23,7 @@ class Client {
     this.conn = conn;
     this.id = id;
     this.token = token;
+    this.tokenHash = token ? hashString(token) : 0; // usado para voltar à vaga depois de trocar de anfitrião
     this.name = 'Ninja';
     this.profile = sanitizeProfile(null);
     this.room = null;
@@ -163,6 +164,22 @@ export class Room {
     this.broadcast({ t: 'away', id: c.id, on: false }, c);
   }
 
+  // ---------- troca de anfitrião (partida hospedada no PC de um jogador) ----------
+  // retrato da sala para outro jogador continuar a partida se o anfitrião sair: placar, fase,
+  // relógio e quem estava (o token vai só como hash, para cada um voltar para a própria vaga)
+  snapshot() {
+    return {
+      code: this.code, name: this.name, password: this.password, rules: this.rules, isPublic: this.isPublic, quick: this.quick, seed: this.seedName,
+      phase: this.phase, phaseT: this.phaseT, time: this.time, host: this.host?.id ?? null,
+      clients: [...this.clients.values()].map((c) => ({ id: c.id, h: c.tokenHash, name: c.name, profile: c.profile, kills: c.kills, deaths: c.deaths, joinedAt: c.joinedAt })),
+    };
+  }
+
+  // ordem de sucessão: quem está há mais tempo e não caiu, sem contar o anfitrião
+  successors() {
+    return [...this.clients.values()].filter((c) => c !== this.host && !c.away).sort((a, b) => a.joinedAt - b.joinedAt).map((c) => c.id);
+  }
+
   // ---------- mensagens do jogo ----------
   message(c, m) {
     switch (m.t) {
@@ -257,6 +274,7 @@ export class Room {
 
   // ---------- tick ----------
   tick(dt) {
+    this._prevTime = this.time;
     this.time += dt;
     this.phaseT += dt;
     // vagas reservadas que venceram
@@ -300,7 +318,7 @@ export class Room {
       this._autoStart();
     } else if (this.phase === PHASE.warmup) this._autoStart();
     // relógio para quem entrou no meio (a cada 5 s)
-    if (Math.floor(this.time / 5) !== Math.floor((this.time - 1 / TICK_HZ) / 5)) this.broadcast({ t: 'match', state: this.phase, timeLeft: this.timeLeft(), scores: this.scores() });
+    if (Math.floor(this.time / 5) !== Math.floor((this._prevTime ?? this.time - 1 / TICK_HZ) / 5)) this.broadcast({ t: 'match', state: this.phase, timeLeft: this.timeLeft(), scores: this.scores() });
   }
 
   _setPhase(ph) {
@@ -325,15 +343,23 @@ export class GameServer {
     this.rooms = new Map();
     this.clients = new Map(); // id -> Client
     this.byToken = new Map();
+    this.byHash = new Map(); // hash do token -> vaga restaurada de outro anfitrião
     this.seq = 0;
+    this.idPrefix = opts.idPrefix ?? 'p'; // no PC do anfitrião cada servidor usa um prefixo próprio
     this.log = opts.log ?? (() => {});
     this.defaultSeed = opts.seed ?? 'ninjapunk';
     this.timer = null;
   }
 
+  // o relógio segue o tempo real: no PC do anfitrião um quadro pesado atrasa o setInterval
   start() {
-    const dt = 1 / TICK_HZ;
-    this.timer = setInterval(() => this.tick(dt), 1000 * dt);
+    let last = performance.now();
+    this.timer = setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(1, Math.max(0, (now - last) / 1000));
+      last = now;
+      this.tick(dt);
+    }, 1000 / TICK_HZ);
     return this;
   }
 
@@ -382,6 +408,46 @@ export class GameServer {
   forget(c) {
     this.clients.delete(c.id);
     this.byToken.delete(c.token);
+    if (this.byHash.get(c.tokenHash) === c) this.byHash.delete(c.tokenHash);
+  }
+
+  // sala com código escolhido de fora (o lobby do Vercel dá o código; o jogo roda no PC do anfitrião)
+  openRoom(code, opts = {}) {
+    let r = this.rooms.get(code);
+    if (r) return r;
+    r = new Room(this, { ...opts, code, seed: opts.seed ?? this.defaultSeed });
+    this.rooms.set(code, r);
+    this.log(`sala ${code} aberta`);
+    return r;
+  }
+
+  // continua a partida de outro anfitrião: todos voltam como "caiu" e retomam a vaga pelo token
+  restore(snap) {
+    const r = new Room(this, { code: snap.code, name: snap.name, password: snap.password, rules: snap.rules, isPublic: snap.isPublic, quick: snap.quick, seed: snap.seed });
+    r.world = new World(r.seed);
+    r.supply = new SupplyDirector(r.world, r.seed, { scale: CONFIG.worldScale });
+    r.phase = snap.phase ?? PHASE.warmup;
+    r.phaseT = Number(snap.phaseT) || 0;
+    r.time = Number(snap.time) || 0;
+    r.createdAt = Date.now() + 60000; // não some enquanto todos estão voltando
+    for (const s of snap.clients ?? []) {
+      const c = new Client(null, String(s.id), null);
+      c.tokenHash = s.h >>> 0;
+      c.name = clean(s.name, 20) || 'Ninja';
+      c.profile = sanitizeProfile(s.profile);
+      c.kills = s.kills | 0;
+      c.deaths = s.deaths | 0;
+      c.joinedAt = Number(s.joinedAt) || 0;
+      c.room = r;
+      c.away = true;
+      c.awaySince = r.time;
+      r.clients.set(c.id, c);
+      this.clients.set(c.id, c);
+      this.byHash.set(c.tokenHash, c);
+    }
+    this.rooms.set(r.code, r);
+    this.log(`sala ${r.code} continuada (${r.size} vagas)`);
+    return r;
   }
 
   _hello(conn, m) {
@@ -390,13 +456,27 @@ export class GameServer {
       return null;
     }
     // reconexão: mesma vaga, mesma sala
-    const old = m.token && this.byToken.get(m.token);
+    let old = m.token && this.byToken.get(m.token);
+    if (!old && m.token) {
+      old = this.byHash.get(hashString(String(m.token)));
+      if (old) {
+        // vaga vinda do anfitrião anterior: este token passa a ser o dela
+        this.byHash.delete(old.tokenHash);
+        old.token = String(m.token);
+        this.byToken.set(old.token, old);
+      }
+    }
     if (old && old.away && old.room) {
-      old.room.resume(old, conn);
+      const r = old.room;
+      // o primeiro a voltar depois da troca vira o anfitrião desta sala (é quem roda o servidor)
+      const newHost = !r.host || r.host.away;
+      if (newHost) r.host = old;
+      r.resume(old, conn);
+      if (newHost) r.broadcast({ t: 'host', id: old.id });
       conn.send({ t: 'welcome', id: old.id, token: old.token, gen: GEN, resumed: true });
       return old;
     }
-    const id = `p${(++this.seq).toString(36)}`;
+    const id = `${this.idPrefix}${(++this.seq).toString(36)}`;
     const token = `${id}.${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
     const c = new Client(conn, id, token);
     c.profile = sanitizeProfile(m.profile);
@@ -426,6 +506,8 @@ export class GameServer {
         return;
       }
       case 'join': {
+        // já está nesta sala (reconectou e voltou para a vaga): não zera o placar
+        if (c.room && m.code && c.room.code === String(m.code).toUpperCase()) return;
         if (c.room) c.room.remove(c);
         let r = null;
         if (m.code) {

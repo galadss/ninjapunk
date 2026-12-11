@@ -1,7 +1,8 @@
 // App Electron do ninjapunk: abre o jogo numa janela própria, sem navegador.
 // - sobe o servidor embutido (mesmo de `npm run server`) servindo o jogo de dist/ e o multiplayer
 //   local na porta 8787 (amigos na mesma rede entram por http://SEU-IP:8787/?mp);
-// - o "Jogar online" usa o servidor público (Vercel), definido em online.json ou NP_ONLINE.
+// - o "Jogar online" usa o lobby público (Vercel, online.json ou NP_LOBBY): a partida roda no PC
+//   de quem cria a sala e o lobby só liga os jogadores.
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -11,10 +12,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 process.env.NP_DIST = join(root, 'dist');
 
-function onlineServer() {
-  if (process.env.NP_ONLINE) return process.env.NP_ONLINE;
+function onlineConfig(key, env) {
+  if (process.env[env]) return process.env[env];
   try {
-    return JSON.parse(readFileSync(join(here, 'online.json'), 'utf8')).server || null;
+    return JSON.parse(readFileSync(join(here, 'online.json'), 'utf8'))[key] || null;
   } catch {
     return null;
   }
@@ -38,7 +39,8 @@ async function startLocal() {
 async function createWindow() {
   server ??= await startLocal();
   const port = server.http.address().port;
-  process.env.NP_SERVER_URL = onlineServer() ?? `ws://127.0.0.1:${port}/api/ws`;
+  process.env.NP_SERVER_URL = onlineConfig('server', 'NP_ONLINE') ?? `ws://127.0.0.1:${port}/api/ws`;
+  process.env.NP_LOBBY_URL = onlineConfig('lobby', 'NP_LOBBY') ?? `ws://127.0.0.1:${port}/api/lobby`;
   const win = new BrowserWindow({
     width: 1600,
     height: 900,

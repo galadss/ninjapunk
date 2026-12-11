@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { GameServer } from './room.js';
 import { WS_PATHS, attachWs } from './wsAdapter.js';
+import { LobbyHub, attachLobby } from './lobby.js';
 import { DEFAULT_PORT } from '../src/net/protocol.js';
 
 const root = process.env.NP_DIST ? resolve(process.env.NP_DIST) : resolve(fileURLToPath(new URL('..', import.meta.url)), 'dist');
@@ -17,7 +18,9 @@ const port = Number(process.env.PORT) || DEFAULT_PORT;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.ico': 'image/x-icon' };
 
 export function startServer({ port: p = port, quiet = false, host } = {}) {
-  const game = new GameServer({ log: quiet ? () => {} : (s) => console.log(`[ninjapunk] ${s}`) }).start();
+  const log = quiet ? () => {} : (s) => console.log(`[ninjapunk] ${s}`);
+  const game = new GameServer({ log }).start();
+  const lobby = new LobbyHub({ log });
   const http = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (url.pathname === '/health') {
@@ -39,21 +42,26 @@ export function startServer({ port: p = port, quiet = false, host } = {}) {
   });
   // WebSocket em /api/ws (mesmo caminho do Vercel) e /ws (versões antigas)
   const wss = attachWs(new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 }), game);
+  // lobby (salas hospedadas no PC de quem cria, sinalização WebRTC e ponte) em /api/lobby
+  const lss = attachLobby(new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 }), lobby);
   http.on('upgrade', (req, socket, head) => {
-    if (!WS_PATHS.has(new URL(req.url, 'http://x').pathname)) return socket.destroy();
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    const path = new URL(req.url, 'http://x').pathname;
+    const target = path === '/api/lobby' ? lss : WS_PATHS.has(path) ? wss : null;
+    if (!target) return socket.destroy();
+    target.handleUpgrade(req, socket, head, (ws) => target.emit('connection', ws, req));
   });
   // porta ocupada (outro servidor já aberto) vira erro tratável em vez de derrubar o processo
   return new Promise((ok, fail) => {
     http.once('error', (err) => {
       game.stop();
       wss.close();
+      lss.close();
       fail(err);
     });
     http.listen(p, host, () => {
       p = http.address().port;
-      if (!quiet) console.log(`[ninjapunk] servidor multiplayer em http://localhost:${p}  (WebSocket ws://localhost:${p}/api/ws)`);
-      ok({ game, http, wss, close: () => new Promise((r) => { game.stop(); wss.close(); http.close(() => r()); }) });
+      if (!quiet) console.log(`[ninjapunk] servidor multiplayer em http://localhost:${p}  (lobby ws://localhost:${p}/api/lobby)`);
+      ok({ game, lobby, http, wss, port: p, close: () => new Promise((r) => { game.stop(); wss.close(); lss.close(); http.close(() => r()); }) });
     });
   });
 }

@@ -233,8 +233,9 @@ class Remote {
 
 export class NetGame {
   // client: NetClient; me: Actor local; supplyView: desenha as caixas; hud: CombatHud
-  constructor({ client, combat, scene, physics, me, supplyView, hud, gamepad, seedParam, onWorldMismatch }) {
+  constructor({ client, combat, scene, physics, me, supplyView, hud, gamepad, seedParam, onWorldMismatch, session = null }) {
     this.client = client;
+    this.session = session; // OnlineSession (p2p.js): quem hospeda e como estamos ligados
     this.combat = combat;
     this.scene = scene;
     this.physics = physics;
@@ -542,7 +543,7 @@ export class NetGame {
     this.elScore.innerHTML = rows.join('');
     this.el.classList.toggle('results', all);
     const ping = this.client.rtt ? `${Math.round(this.client.rtt)} ms` : '';
-    this.elMeta.textContent = this.room ? `sala ${this.room.code} · ${this.remotes.size + 1}/${this.room.max} · ${ping}${this.hostId === this.client.id ? ' · anfitrião' : ''}` : '';
+    this.elMeta.textContent = this.room ? `sala ${this.room.code} · ${this.remotes.size + 1}/${this.room.max} · ${ping}${this.session?.mode ? ` · ${this.session.mode}` : this.hostId === this.client.id ? ' · anfitrião' : ''}` : '';
   }
 
   dispose() {

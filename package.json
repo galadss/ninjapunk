@@ -1,6 +1,6 @@
 {
   "name": "ninjapunk",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Cidade cyberpunk infinita gerada proceduralmente com Three.js",
@@ -27,7 +27,8 @@
   },
   "dependencies": {
     "three": "^0.187.0",
-    "ws": "^8.23.2"
+    "ws": "^8.23.2",
+    "redis": "^6.4.0"
   },
   "devDependencies": {
     "puppeteer-core": "^26.1.0",

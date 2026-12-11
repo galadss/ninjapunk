@@ -1,7 +1,9 @@
-// Teste do multiplayer com dois navegadores (precisa do servidor de dev na 5173; o servidor
-// multiplayer sobe aqui mesmo numa porta livre): A entra na partida rápida, B entra pelo código,
-// um vê o outro andando, o golpe de A tira vida de B (decidido na máquina de B), a morte vira
-// placar, e as caixas do servidor somem para os dois quando alguém pega.
+// Teste do multiplayer com três navegadores (precisa do servidor de dev na 5173; o lobby sobe
+// aqui mesmo numa porta livre). A partida roda no navegador de quem cria a sala:
+// A entra na partida rápida e vira anfitrião, B entra pelo código (WebRTC direto), um vê o outro
+// andando, o golpe de A tira vida de B (decidido na máquina de B), a morte vira placar, as caixas
+// do anfitrião somem para os dois quando alguém pega; C entra pela ponte do lobby; A fecha a aba e
+// B assume a sala sem perder placar nem fase.
 // Uso: npm run dev (em outro terminal) e depois npm run check:mp
 import fs from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -16,7 +18,7 @@ const browsers = [];
 const launch = async () => {
   const b = await puppeteer.launch({
     executablePath: CHROME, headless: true,
-    args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--window-size=960,540', '--no-proxy-server', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'],
+    args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--window-size=960,540', '--no-proxy-server', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-features=WebRtcHideLocalIpsWithMdns'],
     defaultViewport: { width: 960, height: 540 },
   });
   browsers.push(b);
@@ -147,15 +149,42 @@ if (box) {
   check(!!(await until(A, (id) => !window.__ninjapunk.net.boxes.has(id), box.id, 10)), 'a caixa some também para A');
 }
 
-// B sai: A vê sair
-await B.close();
-check(!!(await until(A, () => window.__ninjapunk.net.remotes.size === 0 || [...window.__ninjapunk.net.remotes.values()][0].away, null, 15)), 'B fecha a aba -> A vê a queda');
-await A.screenshot({ path: 'screenshots/mp-a.png' });
+// C entra pela ponte do lobby (como se a rede bloqueasse a conexão direta)
+const C = await open('Charlie', `room=${code}&p2p=relay`);
+check((await until(C, () => window.__ninjapunk.net?.room?.code)) === code, 'C entra pela ponte do lobby');
+check((await C.evaluate(() => window.__ninjapunk.net.session.mode)) === 'ponte', 'C está pela ponte', await C.evaluate(() => window.__ninjapunk.net.session.mode));
+check((await B.evaluate(() => window.__ninjapunk.net.session.mode)) === 'direto', 'B está ligado direto (WebRTC)');
+check((await A.evaluate(() => window.__ninjapunk.net.session.role)) === 'host', 'A é o anfitrião');
+check(!!(await until(C, () => window.__ninjapunk.net.remotes.size === 2 && [...window.__ninjapunk.net.remotes.values()].every((r) => r.last))), 'C vê A e B');
+await sleep(2500); // um retrato da sala chega a todos
+const before = await B.evaluate(() => {
+  const n = window.__ninjapunk.net;
+  return { id: n.client.id, scores: n.scores, phase: n.phase };
+});
+const deathsB = before.scores.find((x) => x[0] === before.id)?.[2];
+
+// A fecha a aba: B (há mais tempo na sala) assume e C reconecta nele
+await browsers[0].close();
+const roleB = await until(B, () => window.__ninjapunk.net.session.role === 'host' && window.__ninjapunk.net.room ? 'host' : null, null, 40);
+check(roleB === 'host', 'A sai -> B vira o anfitrião');
+const backC = await until(C, (idB) => {
+  const n = window.__ninjapunk.net;
+  const r = n.remotes.get(idB);
+  return n.status === 'online' && r && r.last && n.room ? n.room.code : null;
+}, before.id, 50);
+check(backC === code, 'C volta para a mesma sala, agora no PC de B', backC);
+const after = await B.evaluate(() => {
+  const n = window.__ninjapunk.net;
+  return { id: n.client.id, scores: n.scores, phase: n.phase };
+});
+check(after.id === before.id, 'B mantém o mesmo id', `${before.id} -> ${after.id}`);
+check(after.scores.find((x) => x[0] === after.id)?.[2] === deathsB && after.phase === before.phase, 'placar e fase mantidos', JSON.stringify(after));
+await B.screenshot({ path: 'screenshots/mp-b.png' });
 
 check(problems.length === 0, 'console limpo', problems.slice(0, 6).join('\n'));
-const st = await A.evaluate(() => window.__ninjapunk.net.stats);
-console.log('pacotes A', JSON.stringify(st));
-for (const b of browsers) await b.close();
+const st = await B.evaluate(() => window.__ninjapunk.net.stats);
+console.log('pacotes B', JSON.stringify(st));
+for (const b of browsers) await b.close().catch(() => {});
 await srv.close();
 console.log(failed ? `\n${failed} falha(s)` : '\n✓ multiplayer ok');
 process.exit(failed ? 1 : 0);

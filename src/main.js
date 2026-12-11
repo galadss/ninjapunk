@@ -33,7 +33,8 @@ import { SupplyDirector, applySupply } from './game/supply.js';
 import { SupplyView } from './game/supplyView.js';
 import { Hunt, NavClient } from './game/hunt/hunt.js';
 import { Minimap } from './ui/minimap.js';
-import { NetClient, serverUrl } from './net/netClient.js';
+import { NetClient } from './net/netClient.js';
+import { OnlineSession, lobbyUrl } from './net/p2p.js';
 import { NetGame } from './net/netGame.js';
 import { worldGen } from './net/protocol.js';
 
@@ -142,12 +143,17 @@ minimap.onHunt = (a) => hunt.setTarget(a);
 // online quem decide é o servidor). cb = { status(txt), joined(), fail(msg) } vem do menu.
 let netJoined = false;
 let netTimer = null;
+let netSession = null;
+// partidas rodam no PC de quem cria a sala; o lobby (Vercel) só acha a sala e liga os jogadores
+// (WebRTC direto, ou ponte pelo lobby quando a rede bloqueia). Ver src/net/p2p.js.
 function startOnline({ quick = false, code = null, password = null, create = null } = {}, cb = {}) {
   if (net) return net;
   netJoined = false;
-  const client = new NetClient(serverUrl(params), () => ({ name: profile.name, profile, gen: worldGen(CONFIG) }));
+  const session = (netSession = new OnlineSession({ url: lobbyUrl(params) }));
+  const client = new NetClient(() => session.dial(), () => ({ name: profile.name, profile, gen: worldGen(CONFIG) }));
+  session.attach(client);
   net = new NetGame({
-    client, combat, scene, physics, me, supplyView, hud: combatHud, gamepad, seedParam,
+    client, combat, scene, physics, me, supplyView, hud: combatHud, gamepad, seedParam, session,
     onWorldMismatch(room) {
       // a sala usa outra cidade: recarrega com a semente e a escala dela e volta para a mesma vaga
       const u = new URL(location.href);
@@ -156,14 +162,14 @@ function startOnline({ quick = false, code = null, password = null, create = nul
       u.searchParams.set('street', room.street);
       u.searchParams.set('gap', room.gap);
       u.searchParams.set('room', room.code);
-      if (password) u.searchParams.set('pw', password);
+      if (session.password) u.searchParams.set('pw', session.password);
       u.searchParams.set('play', '');
       u.searchParams.delete('mp');
       u.searchParams.delete('menu');
       location.replace(u);
     },
   });
-  const STATUS = { conectando: 'conectando ao servidor…', online: 'conectado · entrando na sala…', reconectando: 'tentando de novo…', erro: 'erro de conexão' };
+  const STATUS = { conectando: 'ligando ao anfitrião…', online: 'conectado · entrando na sala…', reconectando: 'tentando de novo…', erro: 'erro de conexão' };
   client.on('status', (m) => !netJoined && cb.status?.(STATUS[m.status] ?? m.status));
   client.on('error', (m) => {
     if (netJoined) return;
@@ -180,11 +186,16 @@ function startOnline({ quick = false, code = null, password = null, create = nul
     cb.joined?.();
     enterGame();
   });
-  netTimer = setTimeout(() => !netJoined && failOnline('O servidor não respondeu. Ele está ligado? No PC: servidor.bat (ou npm run server).', cb), 9000);
-  if (create) net.create({ ...create, seed: seedParam });
-  else if (code) net.joinCode(code, password);
-  else net.joinQuick();
-  client.connect();
+  netTimer = setTimeout(() => !netJoined && failOnline('Não deu para ligar ao anfitrião da sala. Tente de novo; se continuar, a sala pode ter fechado.', cb), 25000);
+  cb.status?.(create ? 'criando a sala…' : 'procurando a sala…');
+  session
+    .begin({ quick, code, password, create, seed: seedParam })
+    .then((r) => {
+      if (net?.client !== client) return; // cancelado
+      net.joinCode(r.code, r.password);
+      client.connect();
+    })
+    .catch((err) => !netJoined && failOnline(String(err?.message ?? err), cb));
   window.__ninjapunk.net = net;
   return net;
 }
@@ -193,9 +204,13 @@ function cancelOnline() {
   clearTimeout(netTimer);
   if (!net || netJoined) return;
   net.dispose();
+  netSession?.close();
+  netSession = null;
   net = null;
   window.__ninjapunk.net = null;
 }
+// anfitrião fechando a página: manda o último retrato para quem fica continuar a partida
+addEventListener('pagehide', () => netSession?.hostSession?._mig());
 
 function failOnline(msg, cb) {
   cancelOnline();
@@ -208,20 +223,14 @@ function failOnline(msg, cb) {
   }
 }
 
-// lista as salas públicas com uma conexão rápida, separada da partida
-function listRooms() {
-  return new Promise((resolve, reject) => {
-    const c = new NetClient(serverUrl(params), () => ({ name: profile.name, profile, gen: worldGen(CONFIG) }));
-    const done = (fn, v) => {
-      clearTimeout(t);
-      c.close();
-      fn(v);
-    };
-    const t = setTimeout(() => done(reject, new Error('O servidor não respondeu.')), 5000);
-    c.on('welcome', () => c.send({ t: 'list' }));
-    c.on('rooms', (m) => done(resolve, m.rooms ?? []));
-    c.connect();
-  });
+// lista as salas públicas pelo lobby, com uma conexão separada da partida
+async function listRooms() {
+  const s = new OnlineSession({ url: lobbyUrl(params) });
+  try {
+    return await s.list();
+  } finally {
+    s.lobby.close();
+  }
 }
 
 function updateSupply(dt) {
