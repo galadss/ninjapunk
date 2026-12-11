@@ -471,7 +471,12 @@ export class Room {
   // estado do objetivo (zona, colina, núcleos...): manda quando muda e a cada 1 s
   _modeTick() {
     const st = this.director?.state(this.players(), this.scores());
-    if (!st) return;
+    if (!st) {
+      // trocou para um modo sem objetivo: avisa para os clientes apagarem a colina
+      if (this._modeSent) this.broadcast({ t: 'mode', s: null });
+      this._modeSent = null;
+      return;
+    }
     const key = JSON.stringify(st);
     const sec = Math.floor(this.time) !== Math.floor(this._prevTime ?? 0);
     if (key !== this._modeSent || sec) {

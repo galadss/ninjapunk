@@ -8,6 +8,7 @@ import { PARTS } from '../game/combat/fighter.js';
 import { F, IntentAccumulator, TICK_HZ, packState, unpackState, worldGen } from './protocol.js';
 import { CONFIG } from '../config.js';
 import { MODES } from '../game/matchRules.js';
+import { onHill } from '../game/modes/hill.js';
 import { ARENA, outside } from '../game/modes/arena.js';
 import { sfx } from '../audio/bus.js';
 
@@ -570,7 +571,7 @@ export class NetGame {
     else if (a?.hill && !same(a.hill, b.hill)) this.hud.toast('NOVA COLINA · SIGA O FEIXE DOURADO');
     const me = this.client.id;
     const p = this.me.player.position;
-    const onIt = Math.hypot(p.x - b.hill.x, p.z - b.hill.z) <= b.hill.r && p.y >= b.hill.y - 2;
+    const onIt = onHill(b.hill, p.x, p.y, p.z);
     this.me.fighter.regenMul = onIt ? 0.4 : 1; // na colina o escudo volta mais devagar (contra quem acampa)
     if (b.holder === me && a?.holder !== me) {
       this.hud.toast('VOCÊ É O REI · +1 PONTO POR SEGUNDO');

@@ -270,6 +270,11 @@ for (let i = 0; i < 50; i++) {
 }
 const kp = await K[1].wait('mode', (m) => m.s?.pts?.[0]?.[0] === K[0].id && m.s.pts[0][1] >= 2, 2500);
 ok(kp && kp.s.holder === K[0].id, 'sozinho na colina pontua e aparece como rei', JSON.stringify(kp?.s.pts));
+const kroom = srv.game.rooms.get(jk.room.code);
+kroom._setPhase('warmup');
+K[1].inbox.length = 0;
+K[0].send({ t: 'rules', rules: { mode: 'deathmatch' } });
+ok(!!(await K[1].wait('mode', (m) => m.s === null, 2000)), 'trocar para mata-mata apaga a colina nos clientes');
 for (const k of K) k.ws.close();
 
 for (const c of [A, B2, C, S1]) c.ws.close();
