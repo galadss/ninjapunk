@@ -394,6 +394,11 @@ export class NetGame {
     c.on('mode', (m) => {
       this.modeState = m.s ?? null;
     });
+    c.on('teams', (m) => {
+      this.teams = new Map(Object.entries(m.teams ?? {}));
+      this._applyTeams();
+      this._banner();
+    });
     c.on('fx', (m) => {
       const f = this.me.fighter;
       if (m.stun) {
@@ -425,9 +430,10 @@ export class NetGame {
       this.scores = m.scores ?? this.scores;
       if (prev !== m.state) {
         if (m.state === 'match') this.hud.toast(`VALENDO! ${(MODES[m.mode ?? this.room?.rules?.mode]?.name ?? 'Mata-mata').toUpperCase()}`);
-        if (m.state === 'results') this.hud.toast(m.winner === c.id ? 'VOCÊ VENCEU!' : `VENCEDOR: ${this._name(m.winner)}`);
+        const won = m.winner != null && (m.winner === c.id || (this.myTeam != null && m.winner === this.myTeam));
+        if (m.state === 'results') this.hud.toast(won ? (this.myTeam ? 'SUA DUPLA VENCEU!' : 'VOCÊ VENCEU!') : `VENCEDOR: ${this._winnerName(m.winner)}`);
         if (m.state === 'match') sfx.emit('match', { kind: 'start' });
-        if (m.state === 'results') sfx.emit('match', { kind: m.winner === c.id ? 'win' : 'lose' });
+        if (m.state === 'results') sfx.emit('match', { kind: won ? 'win' : 'lose' });
         if (m.state === 'match' && !this.spectator) {
           // partida nova: todo mundo renasce cheio
           this.combat._respawn(this.me);
@@ -488,12 +494,15 @@ export class NetGame {
     // depois de reconectar, recomeça do zero
     for (const r of this.remotes.values()) r.dispose();
     this.remotes.clear();
+    this.teams = new Map(m.players.filter((p) => p.team).map((p) => [p.id, p.team]));
+    if (m.team) this.teams.set(m.you, m.team);
     for (const p of m.players) this._add(p);
     this.supplyView.apply([...this.boxes.values()].map((b) => ({ type: 'despawn', box: b })));
     this.boxes.clear();
     this._supply(m.boxes.map((b) => ({ type: 'spawn', box: b })));
     this.me.netId = m.you;
     this.me.fighter.id = m.you;
+    this._applyTeams();
     this.modeState = m.mode ?? null;
     const spectate = this.spectator;
     // chegou numa sala com gente jogando: nasce onde o servidor mandou (longe deles)
@@ -525,7 +534,37 @@ export class NetGame {
     if (p.id === this.client.id || this.remotes.has(p.id)) return;
     const r = new Remote(this, p);
     this.remotes.set(p.id, r);
+    if (p.team) (this.teams ??= new Map()).set(p.id, p.team);
+    this._applyTeams();
     if (this.room) this.hud.toast(`${r.name} entrou`);
+  }
+
+  // duplas: o time de cada um decide quem acerta quem (o combate ignora o próprio time), a cor
+  // (parceiro em ciano, como você; cada dupla inimiga numa cor) e o ponto no minimapa
+  get myTeam() {
+    return this.teams?.get(this.client.id) ?? null;
+  }
+
+  _applyTeams() {
+    const mine = this.myTeam;
+    this.me.fighter.team = mine ?? 'player';
+    for (const r of this.remotes.values()) {
+      const t = this.teams?.get(r.id) ?? null;
+      const a = r.actor;
+      a.fighter.team = t ?? r.id;
+      a.ally = mine != null && t === mine;
+      a.color = a.ally ? COLORS.player : t ? TEAM_COLORS[(parseInt(t.slice(1), 10) || 0) % TEAM_COLORS.length] : COLORS.enemy;
+    }
+  }
+
+  _teamName(t) {
+    const ids = [...(this.teams ?? [])].filter(([, x]) => x === t).map(([id]) => id);
+    return ids.length ? ids.map((id) => this._name(id)).join(' + ') : '—';
+  }
+
+  _winnerName(w) {
+    if (w == null) return '—';
+    return this.teams && [...this.teams.values()].includes(w) ? this._teamName(w) : this._name(w);
   }
 
   _name(id) {
@@ -683,7 +722,10 @@ export class NetGame {
     this.elPhase.textContent = this.room ? PHASE_NAME[this.phase] ?? '' : this.status === 'reconectando' ? 'RECONECTANDO…' : 'CONECTANDO…';
     this.elTime.textContent = this.phase === 'countdown' ? Math.ceil(this.timeLeft ?? 0) : fmt(this.timeLeft);
     const all = this.phase === 'results';
-    const rows = (this.scores ?? []).slice(0, all ? 16 : 3).map(([id, k, d], i) => `<div class="${id === this.client.id ? 'me' : ''}"><b>${i + 1}</b> ${esc(this._name(id))} <span>${k} / ${d}</span></div>`);
+    const teamRows = this.modeState?.teams;
+    const rows = Array.isArray(teamRows) && teamRows.length
+      ? teamRows.slice(0, all ? 8 : 3).map(([t, k], i) => `<div class="${t === this.myTeam ? 'me' : ''}"><b>${i + 1}</b> ${esc(this._teamName(t))} <span>${k}</span></div>`)
+      : (this.scores ?? []).slice(0, all ? 16 : 3).map(([id, k, d], i) => `<div class="${id === this.client.id ? 'me' : ''}"><b>${i + 1}</b> ${esc(this._name(id))} <span>${k} / ${d}</span></div>`);
     this.elScore.innerHTML = rows.join('');
     this.el.classList.toggle('results', all);
     const ping = this.client.rtt ? `${Math.round(this.client.rtt)} ms` : '';
@@ -695,6 +737,8 @@ export class NetGame {
 
   dispose() {
     this._setArena(null);
+    this.teams = null;
+    this.me.fighter.team = 'player';
     for (const r of this.remotes.values()) r.dispose();
     this.remotes.clear();
     this.client.close();
@@ -702,5 +746,8 @@ export class NetGame {
     this.combat.net = null;
   }
 }
+
+// duplas inimigas (sem ciano, que é a sua)
+const TEAM_COLORS = [0xff2050, 0xff9a1a, 0xffd21a, 0xb6ff3a, 0xff2bd6, 0x9a5cff, 0xff6a4a, 0xf0f0f0];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);

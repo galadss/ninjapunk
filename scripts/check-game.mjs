@@ -7,7 +7,7 @@ import { PART_LISTS, SupplyDirector, applySupply, partInfo } from '../src/game/s
 import { World } from '../src/world/terrain/world.js';
 import { CONFIG } from '../src/config.js';
 import { DEFAULT_RULES, MODES, fixCombo, mapWarning, sanitizeRules } from '../src/game/matchRules.js';
-import { createDirector } from '../src/game/modes/director.js';
+import { DUOS, createDirector, pickTeam, switchDirector, teamTotals } from '../src/game/modes/director.js';
 import { CombatSystem } from '../src/game/combat/combat.js';
 import { isStreet, pickSpawn } from '../src/game/modes/spawn.js';
 import { ARENA, arenaFor, outside } from '../src/game/modes/arena.js';
@@ -361,6 +361,37 @@ t('mapa finito: centro perto de uma fronteira, nascimento e caixas dentro da cú
   for (const b of sd.boxes.values()) assert.ok(outside(ar, b.x, b.z) < 0, 'nenhuma caixa fora');
   d.setRules(sanitizeRules({ map: 'infinite' }, d.rules));
   assert.equal(d.arena, null, 'trocar para infinito tira a cúpula');
+});
+t('duplas: times de 2 por ordem de chegada, placar somado, renasce perto do parceiro', () => {
+  const teams = new Map();
+  for (const id of ['a', 'b', 'c', 'd', 'e']) teams.set(id, pickTeam(id, teams));
+  assert.deepEqual([...teams.values()], ['d1', 'd1', 'd2', 'd2', 'd3']);
+  teams.delete('c');
+  assert.equal(pickTeam('f', teams), 'd2', 'vaga aberta na dupla incompleta mais antiga');
+  const players = [['a', 'd1'], ['b', 'd1'], ['c', 'd2'], ['d', 'd2']].map(([id, team]) => ({ id, team, x: NaN, z: NaN, alive: true }));
+  const scores = [['c', 7, 0, 0], ['a', 5, 0, 0], ['b', 4, 0, 0], ['d', 1, 0, 0]];
+  assert.deepEqual(teamTotals(scores, players).map((t) => [t.team, t.kills]), [['d1', 9], ['d2', 8]], 'soma dos dois');
+  const world = new World(77);
+  const d = createDirector({ world, seed: 77, rules: sanitizeRules({ mode: 'duos' }) });
+  assert.equal(d.rules.scoreLimit, 40);
+  assert.equal(d.isOver([['c', 39, 0, 0]], players), false);
+  assert.equal(d.isOver([['c', 20, 0, 0], ['d', 20, 0, 0]], players), true, 'a dupla chega a 40 somando');
+  assert.equal(d.winner(scores, players), 'd1');
+  assert.deepEqual(d.state(players, scores).teams[0], ['d1', 9, 'a', 'b']);
+  // renasce perto do parceiro (50-120 m), longe dos inimigos
+  const mate = pickSpawn(world, mulberry32(3), { fallback: { x: 300, z: 300 } });
+  const pl = [{ id: 'a', team: 'd1', x: NaN, z: NaN, alive: false }, { id: 'b', team: 'd1', x: mate.x, z: mate.z, alive: true }, { id: 'c', team: 'd2', x: mate.x + 900, z: mate.z, alive: true }];
+  d.tick(10);
+  const sp = d.spawnFor('a', pl);
+  const dm = Math.hypot(sp.x - mate.x, sp.z - mate.z);
+  assert.ok(dm >= DUOS.near[0] - 1 && dm <= DUOS.near[1] + 1 && isStreet(world.sample(sp.x, sp.z)), `perto do parceiro: ${Math.round(dm)} m`);
+  d.onHurt('b', 'c', 10);
+  const sp2 = d.spawnFor('a', pl);
+  assert.ok(Math.hypot(sp2.x - mate.x, sp2.z - mate.z) > DUOS.near[1] + 1, 'parceiro em luta: nasce longe dos inimigos como no mata-mata');
+  // trocar de modo na sala mantém o dano recente
+  const back = switchDirector(d, sanitizeRules({ mode: 'deathmatch' }, d.rules));
+  assert.equal(back.state(pl, scores), null);
+  assert.equal(back.lastHurt('b'), d.lastHurt('b'));
 });
 t('cúpula corta o tiro no ponto em que cruza', () => {
   const cross = CombatSystem.prototype._arenaCross.bind({ arena: { x: 0, z: 0, r: 100 } });

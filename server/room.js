@@ -9,8 +9,8 @@ import { World } from '../src/world/terrain/world.js';
 import { SupplyDirector } from '../src/game/supply.js';
 import { hashString } from '../src/core/prng.js';
 import { sanitizeProfile } from '../src/game/stats.js';
-import { COUNTDOWN, PHASE, RESULTS, sanitizeRules } from '../src/game/matchRules.js';
-import { createDirector } from '../src/game/modes/director.js';
+import { COUNTDOWN, MODES, PHASE, RESULTS, sanitizeRules } from '../src/game/matchRules.js';
+import { createDirector, pickTeam, switchDirector } from '../src/game/modes/director.js';
 import { MAX_PLAYERS, PROTO, RECONNECT_GRACE, SPEC_EVERY, TICK_HZ, mergeIntent, shortCode, unpackState, worldGen } from '../src/net/protocol.js';
 
 const GEN = worldGen(CONFIG);
@@ -45,12 +45,13 @@ class Client {
     this.rate = { t: 0, n: 0 };
     this.flags = 0; // checagens que falharam (só registro)
     this.spectator = false; // só assiste: não ocupa vaga, não manda estado
+    this.team = null; // dupla (d1, d2...) nos modos em time
   }
   send(o) {
     if (!this.away) this.conn?.send(o);
   }
   get pub() {
-    return { id: this.id, name: this.name, profile: this.profile, kills: this.kills, deaths: this.deaths, assists: this.assists, away: this.away };
+    return { id: this.id, name: this.name, profile: this.profile, kills: this.kills, deaths: this.deaths, assists: this.assists, away: this.away, team: this.team };
   }
 }
 
@@ -179,6 +180,7 @@ export class Room {
     c.respawnOk = this.time + 5;
     this.clients.set(c.id, c);
     this.host ??= c;
+    this._assignTeams(false);
     // quem chega nasce longe dos que já estão jogando (sozinho na sala, fica onde está)
     // mapa finito: sempre (todo mundo começa dentro da cúpula)
     const others = this.players().filter((p) => p.id !== c.id && p.alive);
@@ -191,7 +193,8 @@ export class Room {
       boxes: [...this.supply.boxes.values()],
       scores: this.scores(),
       spawn: sp ? { x: r1(sp.x), y: r1(sp.y), z: r1(sp.z) } : undefined,
-      mode: this.director.state() ?? undefined,
+      team: c.team ?? undefined,
+      mode: this.director.state(this.players(), this.scores()) ?? undefined,
     });
     this.broadcast({ t: 'player+', p: c.pub }, c);
     this._autoStart();
@@ -208,6 +211,7 @@ export class Room {
     if (!this.clients.delete(c.id)) return;
     c.room = null;
     this.broadcast({ t: 'player-', id: c.id, reason });
+    if (c.team) this._assignTeams(true); // o parceiro que ficou sozinho pode juntar com outro sozinho
     if (this.host === c) {
       // anfitrião passa para quem está há mais tempo (e não caiu)
       const next = [...this.clients.values()].filter((o) => !o.away).sort((a, b) => a.joinedAt - b.joinedAt)[0] ?? [...this.clients.values()][0] ?? null;
@@ -242,7 +246,8 @@ export class Room {
       players: [...this.clients.values()].filter((o) => o !== c).map((o) => o.pub),
       boxes: [...this.supply.boxes.values()],
       scores: this.scores(),
-      mode: this.director?.state() ?? undefined,
+      team: c.team ?? undefined,
+      mode: this.director?.state(this.players(), this.scores()) ?? undefined,
       resumed: true,
     });
     this.broadcast({ t: 'away', id: c.id, on: false }, c);
@@ -256,7 +261,7 @@ export class Room {
       code: this.code, name: this.name, password: this.password, rules: this.rules, isPublic: this.isPublic, quick: this.quick, seed: this.seedName,
       phase: this.phase, phaseT: this.phaseT, time: this.time, host: this.host?.id ?? null,
       mode: this.director?.save() ?? null, // dano recente (assistências) e o que o modo lembra
-      clients: [...this.clients.values()].map((c) => ({ id: c.id, h: c.tokenHash, name: c.name, profile: c.profile, kills: c.kills, deaths: c.deaths, assists: c.assists, joinedAt: c.joinedAt })),
+      clients: [...this.clients.values()].map((c) => ({ id: c.id, h: c.tokenHash, name: c.name, profile: c.profile, kills: c.kills, deaths: c.deaths, assists: c.assists, joinedAt: c.joinedAt, team: c.team })),
     };
   }
 
@@ -335,7 +340,7 @@ export class Room {
           this.supply.dropLoot(c.state.x, c.state.z, c.profile);
           this._supplyFlush();
         }
-        if (counts && this.phase === PHASE.match && this.director.isOver(score)) this._setPhase(PHASE.results);
+        if (counts && this.phase === PHASE.match && this.director.isOver(score, this.players())) this._setPhase(PHASE.results);
         return;
       }
       case 'fx': {
@@ -372,8 +377,11 @@ export class Room {
         return;
       case 'rules':
         if (c === this.host && this.phase === PHASE.warmup) {
+          const prevMode = this.rules.mode;
           this.rules = sanitizeRules(m.rules ?? {}, this.rules);
-          this.director?.setRules(this.rules);
+          if (this.director && prevMode !== this.rules.mode) this.director = switchDirector(this.director, this.rules);
+          else this.director?.setRules(this.rules);
+          this._assignTeams(true);
           this.broadcast({ t: 'room', room: this.describe() });
         }
         return;
@@ -419,9 +427,30 @@ export class Room {
     this._modeTick();
   }
 
+  // times: nos modos em time, cada um sem time entra na dupla incompleta mais antiga (ordem de chegada).
+  // Quem sobrou sozinho numa dupla junta com outro sozinho. Fora dos modos em time, ninguém tem time.
+  _assignTeams(announce) {
+    const size = MODES[this.rules.mode]?.teamSize ?? 0;
+    const list = [...this.clients.values()].sort((a, b) => a.joinedAt - b.joinedAt);
+    const before = list.map((c) => c.team).join();
+    if (!size) for (const c of list) c.team = null;
+    else {
+      // desfaz duplas de um só quando há outro sozinho (só no aquecimento: no meio da partida o time fica)
+      if (this.phase === PHASE.warmup) {
+        const n = new Map();
+        for (const c of list) if (c.team) n.set(c.team, (n.get(c.team) ?? 0) + 1);
+        const solo = list.filter((c) => c.team && n.get(c.team) < size);
+        for (const c of solo.slice(1)) c.team = null;
+      }
+      const teams = new Map(list.filter((c) => c.team).map((c) => [c.id, c.team]));
+      for (const c of list) if (!c.team) teams.set(c.id, (c.team = pickTeam(c.id, teams, size)));
+    }
+    if (announce && list.map((c) => c.team).join() !== before) this.broadcast({ t: 'teams', teams: Object.fromEntries(list.map((c) => [c.id, c.team])) });
+  }
+
   // estado do objetivo (zona, colina, núcleos...): manda quando muda e a cada 1 s
   _modeTick() {
-    const st = this.director?.state();
+    const st = this.director?.state(this.players(), this.scores());
     if (!st) return;
     const key = JSON.stringify(st);
     const sec = Math.floor(this.time) !== Math.floor(this._prevTime ?? 0);
@@ -500,7 +529,7 @@ export class Room {
         }
       }
     }
-    if (ph === PHASE.results) msg.winner = this.director ? this.director.winner(this.scores()) : (this.scores()[0]?.[0] ?? null);
+    if (ph === PHASE.results) msg.winner = this.director ? this.director.winner(this.scores(), this.players()) : (this.scores()[0]?.[0] ?? null);
     msg.scores = this.scores();
     this.broadcast(msg);
   }
@@ -618,6 +647,7 @@ export class GameServer {
       c.deaths = s.deaths | 0;
       c.assists = s.assists | 0;
       c.joinedAt = Number(s.joinedAt) || 0;
+      c.team = typeof s.team === 'string' ? clean(s.team, 8) || null : null;
       c.room = r;
       c.away = true;
       c.awaySince = r.time;

@@ -205,6 +205,38 @@ const apart = sa && sc ? Math.hypot(sa.x - sc.x, sa.z - sc.z) : -1;
 ok(sa && sc && mA && mA.mode === 'deathmatch', 'partida começa com um ponto de nascer para cada um');
 ok(apart >= 60, 'os pontos do começo ficam separados', `${Math.round(apart)} m`);
 
+// duplas: times por ordem de chegada, ninguém do mesmo time em times diferentes, placar por dupla
+const Q = ['Delta', 'Eco', 'Fox', 'Golf'].map((n) => client(n));
+await Promise.all(Q.map((q) => q.ready));
+await Promise.all(Q.map((q) => q.wait('welcome')));
+Q[0].send({ t: 'create', name: 'Duplas', rules: { mode: 'duos', autoStart: false } });
+const jq = await Q[0].wait('joined');
+ok(jq && jq.room.rules.mode === 'duos' && jq.room.rules.scoreLimit === 40 && jq.team === 'd1', 'sala de duplas: o criador é a dupla 1', JSON.stringify(jq?.room.rules.mode));
+const jqs = [jq];
+for (const q of Q.slice(1)) {
+  q.send({ t: 'join', code: jq.room.code });
+  jqs.push(await q.wait('joined'));
+}
+ok(jqs.map((j) => j?.team).join() === 'd1,d1,d2,d2', 'times de 2 por ordem de chegada', jqs.map((j) => j?.team).join());
+ok(jqs[3]?.players.find((p) => p.id === Q[2].id)?.team === 'd2', 'cada um sabe o time dos outros');
+Q[1].send({ t: 'leave' });
+await sleep(100);
+Q[0].send({ t: 'rules', rules: { mode: 'deathmatch' } });
+const tm = await Q[0].wait('teams', () => true, 2000);
+ok(tm && Object.values(tm.teams).every((t) => t === null), 'voltar para mata-mata tira os times');
+Q[0].send({ t: 'rules', rules: { mode: 'duos' } });
+const tm2 = await Q[0].wait('teams', () => true, 2000);
+ok(tm2 && tm2.teams[Q[0].id] === 'd1' && tm2.teams[Q[2].id] === 'd1' && tm2.teams[Q[3].id] === 'd2', 'voltar para duplas refaz por ordem de chegada', JSON.stringify(tm2?.teams));
+const qroom = srv.game.rooms.get(jq.room.code);
+qroom.clients.get(Q[0].id).kills = 3;
+qroom.clients.get(Q[2].id).kills = 2;
+qroom.clients.get(Q[3].id).kills = 4;
+qroom._modeSent = null;
+const ms = await Q[3].wait('mode', (m) => m.s?.teams?.[0]?.[1] === 5, 2000);
+ok(ms && ms.s.teams[0][0] === 'd1' && ms.s.teams[1][1] === 4, 'placar por dupla vai para todos', JSON.stringify(ms?.s));
+ok(qroom.director.winner(qroom.scores(), qroom.players()) === 'd1', 'dupla com mais abates somados vence');
+for (const q of Q) q.ws.close();
+
 for (const c of [A, B2, C, S1]) c.ws.close();
 await srv.close();
 console.log(fails ? `\n${fails} falha(s)` : '\n✓ servidor multiplayer ok');
