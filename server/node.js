@@ -43,13 +43,24 @@ export function startServer({ port: p = port, quiet = false, host } = {}) {
     if (!WS_PATHS.has(new URL(req.url, 'http://x').pathname)) return socket.destroy();
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
-  return new Promise((ok) =>
+  // porta ocupada (outro servidor já aberto) vira erro tratável em vez de derrubar o processo
+  return new Promise((ok, fail) => {
+    http.once('error', (err) => {
+      game.stop();
+      wss.close();
+      fail(err);
+    });
     http.listen(p, host, () => {
       p = http.address().port;
       if (!quiet) console.log(`[ninjapunk] servidor multiplayer em http://localhost:${p}  (WebSocket ws://localhost:${p}/api/ws)`);
       ok({ game, http, wss, close: () => new Promise((r) => { game.stop(); wss.close(); http.close(() => r()); }) });
-    }),
-  );
+    });
+  });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) startServer();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  startServer().catch((err) => {
+    console.error(err.code === 'EADDRINUSE' ? `[ninjapunk] a porta ${port} já está em uso: o servidor provavelmente já está aberto em outra janela.` : err);
+    process.exit(1);
+  });
+}
