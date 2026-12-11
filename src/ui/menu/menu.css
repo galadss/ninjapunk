@@ -84,6 +84,8 @@ body.pad-nav kbd:not(.pad) { display: none !important; }
 .sh-btn.primary:hover:not(:disabled) { filter: brightness(1.15); }
 .sh-btn.danger { border-color: rgba(255, 70, 90, 0.7); color: #ff8a98 !important; background: rgba(255, 50, 70, 0.08); }
 .sh-btn.small { padding: 5px 10px; font-size: 13px; }
+.sh-btn.ghost { background: transparent; border-color: rgba(255, 31, 196, 0.45); color: #ffb3ea; }
+.sh-table td.acts { white-space: nowrap; }
 .sh-btn.big { padding: 16px; font-size: 20px; letter-spacing: 6px; }
 
 /* cartões de modo (SP / MP) */

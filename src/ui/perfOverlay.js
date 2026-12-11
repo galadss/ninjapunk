@@ -11,6 +11,13 @@ export class PerfOverlay {
     this.bench = bench;
     this.times = []; // [instante, duração do quadro]
     this.last = performance.now();
+    // aba em segundo plano: o navegador para os quadros e o primeiro depois parece durar minutos;
+    // ao voltar, a janela de medição recomeça do zero
+    document.addEventListener('visibilitychange', () => {
+      this.times.length = 0;
+      this.last = performance.now();
+      this.skip = true;
+    });
     this.shown = 0;
     this.worst1s = Infinity; // pior fps de um segundo desde que a cidade carregou
     this.startedAt = 0;
@@ -58,6 +65,11 @@ export class PerfOverlay {
     const now = performance.now();
     const ms = now - this.last;
     this.last = now;
+    if (this.skip || ms > 5000) {
+      // primeiro quadro depois de voltar à aba (ou travada longa fora do jogo): não entra na conta
+      this.skip = false;
+      return;
+    }
     this.times.push(now, ms);
     while (this.times.length && this.times[0] < now - WINDOW) this.times.splice(0, 2);
     if (now - this.shown < 1000) return;

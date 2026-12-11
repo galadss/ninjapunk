@@ -3,7 +3,8 @@
 // A entra na partida rápida e vira anfitrião, B entra pelo código (WebRTC direto), um vê o outro
 // andando, o golpe de A tira vida de B (decidido na máquina de B), a morte vira placar, as caixas
 // do anfitrião somem para os dois quando alguém pega; C entra pela ponte do lobby; A fecha a aba e
-// B assume a sala sem perder placar nem fase.
+// B assume a sala sem perder placar nem fase. D só assiste (?watch=): segue jogadores, troca de
+// câmera e continua assistindo depois da troca de anfitrião.
 // Uso: npm run dev (em outro terminal) e depois npm run check:mp
 import fs from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -171,6 +172,56 @@ check((await C.evaluate(() => window.__ninjapunk.net.session.mode)) === 'ponte',
 check((await B.evaluate(() => window.__ninjapunk.net.session.mode)) === 'direto', 'B está ligado direto (WebRTC)');
 check((await A.evaluate(() => window.__ninjapunk.net.session.role)) === 'host', 'A é o anfitrião');
 check(!!(await until(C, () => window.__ninjapunk.net.remotes.size === 2 && [...window.__ninjapunk.net.remotes.values()].every((r) => r.last))), 'C vê A e B');
+
+// D só assiste (?watch=): não ocupa vaga, vê os três, a câmera segue um deles e troca com E / F
+const D = await open('Delta', `watch=${code}`);
+check((await until(D, () => window.__ninjapunk.net?.room && window.__ninjapunk.spectating && window.__ninjapunk.net.spectator ? window.__ninjapunk.net.room.code : null)) === code, 'D entra só para assistir');
+check(!!(await until(D, () => window.__ninjapunk.net.remotes.size === 3 && [...window.__ninjapunk.net.remotes.values()].every((r) => r.last))), 'D vê A, B e C');
+check((await A.evaluate(() => window.__ninjapunk.net.remotes.size)) === 2, 'D não aparece como jogador para A');
+check(!!(await until(A, () => window.__ninjapunk.net.watchers === 1)), 'A sabe que 1 pessoa assiste');
+check((await D.evaluate(() => window.__ninjapunk.net.scores.length)) === 3, 'placar de D só tem os jogadores');
+const follow = await until(D, () => {
+  const { spectator, camera } = window.__ninjapunk;
+  const t = spectator.target();
+  if (!t) return null;
+  const d = camera.position.distanceTo(t.player.position);
+  return d < 20 ? { id: t.id, d: +d.toFixed(1) } : null;
+}, null, 20);
+check(!!follow, 'câmera de D segue um jogador', JSON.stringify(follow));
+await D.evaluate(() => window.__ninjapunk.input.pressed.add('KeyE'));
+const next = await until(D, (id) => {
+  const t = window.__ninjapunk.spectator.target();
+  return t && t.id !== id ? t.id : null;
+}, follow?.id, 5);
+check(!!next, 'E troca o jogador seguido');
+await D.evaluate(() => window.__ninjapunk.input.pressed.add('KeyV'));
+const view = await until(D, () => {
+  const { spectator, camCtrl } = window.__ninjapunk;
+  const t = spectator.target();
+  return spectator.mode === 'view' && t && Math.abs(camCtrl.yaw - t.cam.yaw) < 1e-6 ? 'view' : null;
+}, null, 5);
+check(view === 'view', 'V usa a visão do jogador (yaw dele)');
+const c0 = await D.evaluate(() => {
+  const { input, camera } = window.__ninjapunk;
+  input.pressed.add('KeyF');
+  return camera.position.toArray();
+});
+await sleep(300);
+await D.evaluate(() => window.__ninjapunk.input.keys.add('KeyW'));
+await sleep(2500); // headless roda a poucos quadros por segundo (dt limitado a 50 ms): segura mais tempo
+const c1 = await D.evaluate(() => {
+  const { input, camera, spectator } = window.__ninjapunk;
+  input.keys.delete('KeyW');
+  return { mode: spectator.mode, p: camera.position.toArray() };
+});
+const moved = Math.hypot(c1.p[0] - c0[0], c1.p[2] - c0[2]);
+check(c1.mode === 'free' && moved > 3, 'F: câmera livre anda com W', `${moved.toFixed(1)} m`);
+const quiet = await D.evaluate(() => ({ sent: window.__ninjapunk.net.stats.sent, hidden: !window.__ninjapunk.player.group.visible }));
+check(quiet.sent === 0 && quiet.hidden, 'D não manda estado e não tem boneco', JSON.stringify(quiet));
+await D.evaluate(() => window.__ninjapunk.input.pressed.add('KeyF'));
+await sleep(1500);
+await D.screenshot({ path: 'screenshots/mp-spec.png' });
+
 await sleep(2500); // um retrato da sala chega a todos
 const before = await B.evaluate(() => {
   const n = window.__ninjapunk.net;
@@ -192,6 +243,11 @@ const after = await B.evaluate(() => {
   const n = window.__ninjapunk.net;
   return { id: n.client.id, scores: n.scores, phase: n.phase };
 });
+const backD = await until(D, (idB) => {
+  const n = window.__ninjapunk.net;
+  return n.status === 'online' && n.spectator && n.remotes.get(idB)?.last && n.room ? n.room.code : null;
+}, before.id, 50);
+check(backD === code, 'D continua assistindo depois da troca de anfitrião', backD);
 check(after.id === before.id, 'B mantém o mesmo id', `${before.id} -> ${after.id}`);
 check(after.scores.find((x) => x[0] === after.id)?.[2] === deathsB && after.phase === before.phase, 'placar e fase mantidos', JSON.stringify(after));
 await B.screenshot({ path: 'screenshots/mp-b.png' });

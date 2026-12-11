@@ -14,7 +14,8 @@ import { sfx } from '../audio/bus.js';
 // combate para cada jogador remoto (sem física: posição interpolada ~100 ms atrás, estado do
 // parkour copiado e o mesmo animador), reproduz a intenção de combate deles e aplica o que o
 // servidor decide (placar, partida, caixas). Ver protocol.js para quem manda em quê.
-const DELAY = 110; // ms de atraso de interpolação
+const DELAY = 110; // ms de atraso de interpolação (jogadores, snaps a 20 Hz)
+const SPEC_DELAY = 220; // espectadores recebem a 10 Hz: precisa de mais folga entre dois estados
 const EXTRAP = 250; // ms máximos de extrapolação quando faltam pacotes
 const lerp = (a, b, t) => a + (b - a) * t;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -94,7 +95,7 @@ class Remote {
     this.actor.netIntent = null;
     const b = this.buf;
     if (!b.length) return;
-    const rt = now - (this.offset ?? 0) - DELAY; // tempo do remetente que estamos mostrando
+    const rt = now - (this.offset ?? 0) - this.game.delay; // tempo do remetente que estamos mostrando
     // intenções que já passaram
     for (const e of b) {
       if (e.lt > rt) break;
@@ -272,6 +273,9 @@ export class NetGame {
     this.pendingSpawn = null; // ponto de renascer escolhido pelo servidor
     this.modeState = null; // objetivo do modo (zona, colina, núcleos...), quando o modo tem
     this.stats = { sent: 0, recv: 0 };
+    this.spectator = false; // entrou só para assistir (sem jogador, sem vaga)
+    this.watchers = 0; // quantos assistem a sala
+    this.delay = DELAY;
     combat.net = this;
     me.netId = null;
     this._ui();
@@ -370,7 +374,7 @@ export class NetGame {
         if (m.state === 'results') this.hud.toast(m.winner === c.id ? 'VOCÊ VENCEU!' : `VENCEDOR: ${this._name(m.winner)}`);
         if (m.state === 'match') sfx.emit('match', { kind: 'start' });
         if (m.state === 'results') sfx.emit('match', { kind: m.winner === c.id ? 'win' : 'lose' });
-        if (m.state === 'match') {
+        if (m.state === 'match' && !this.spectator) {
           // partida nova: todo mundo renasce cheio
           this.combat._respawn(this.me);
         }
@@ -381,7 +385,11 @@ export class NetGame {
       this.room = m.room;
       this._banner();
     });
-    c.on('chat', (m) => this.hud.toast(`${this._name(m.id)}: ${m.text}`));
+    c.on('chat', (m) => this.hud.toast(`${m.spec ? `${m.name ?? 'espectador'} (assistindo)` : this._name(m.id)}: ${m.text}`));
+    c.on('watchers', (m) => {
+      this.watchers = m.n ?? 0;
+      this._banner();
+    });
   }
 
   // ---------- salas ----------
@@ -392,6 +400,12 @@ export class NetGame {
 
   joinCode(code, password) {
     this._afterWelcome = () => this.client.send({ t: 'join', code, password });
+    if (this.client.status === 'online') this._afterWelcome();
+  }
+
+  // só assistir: por código (sala com espectadores por link ou públicos) ou, sem código, a pública com mais gente
+  watch(code, password) {
+    this._afterWelcome = () => this.client.send({ t: 'join', code: code || undefined, password, spectate: true });
     if (this.client.status === 'online') this._afterWelcome();
   }
 
@@ -408,6 +422,9 @@ export class NetGame {
       return;
     }
     this.room = room;
+    this.spectator = !!m.spectator;
+    this.delay = this.spectator ? SPEC_DELAY : DELAY;
+    this.watchers = room.specs ?? this.watchers;
     this.hostId = room.host;
     this.phase = room.phase;
     this.timeLeft = room.timeLeft;
@@ -422,18 +439,24 @@ export class NetGame {
     this.me.netId = m.you;
     this.me.fighter.id = m.you;
     this.modeState = m.mode ?? null;
+    const spectate = this.spectator;
     // chegou numa sala com gente jogando: nasce onde o servidor mandou (longe deles)
-    if (m.spawn && !m.resumed) {
+    if (m.spawn && !m.resumed && !spectate) {
       this.pendingSpawn = m.spawn;
       this.combat._respawn(this.me);
     }
-    this._afterWelcome = () => this.client.send({ t: 'join', code: room.code });
-    this.hud.toast(m.resumed ? 'RECONECTADO' : `SALA ${room.code} · ${m.players.length + 1} jogador(es)`);
+    const pw = this.session?.password || undefined;
+    this._afterWelcome = () => this.client.send({ t: 'join', code: room.code, ...(spectate ? { spectate, password: pw } : {}) });
+    if (spectate) this.hud.toast(m.resumed ? 'RECONECTADO' : `ASSISTINDO A SALA ${room.code} · ${m.players.length} jogador(es)`);
+    else this.hud.toast(m.resumed ? 'RECONECTADO' : `SALA ${room.code} · ${m.players.length + 1} jogador(es)`);
     this._banner();
     try {
+      // o link da barra de endereço serve para voltar (ou mandar para alguém): ?room= joga, ?watch= assiste
       const u = new URL(location.href);
-      if (u.searchParams.get('room') !== room.code) {
-        u.searchParams.set('room', room.code);
+      const key = spectate ? 'watch' : 'room';
+      if (u.searchParams.get(key) !== room.code) {
+        u.searchParams.set(key, room.code);
+        u.searchParams.delete(spectate ? 'room' : 'watch');
         u.searchParams.delete('mp');
         history.replaceState(null, '', u);
       }
@@ -540,7 +563,10 @@ export class NetGame {
   update(dt, camCtrl, groundY) {
     const now = performance.now();
     const me = this.me;
-    if (this.room && this.client.open) {
+    if (this.room && this.client.open && this.spectator) {
+      for (const b of this.boxes.values()) if (b.fall > 0) b.fall = Math.max(0, b.fall - dt);
+      if (this.timeLeft != null) this.timeLeft = Math.max(0, this.timeLeft - dt);
+    } else if (this.room && this.client.open) {
       this.sendT += dt;
       if (this.sendT >= 1 / TICK_HZ) {
         this.sendT = 0;
@@ -604,7 +630,10 @@ export class NetGame {
     this.elScore.innerHTML = rows.join('');
     this.el.classList.toggle('results', all);
     const ping = this.client.rtt ? `${Math.round(this.client.rtt)} ms` : '';
-    this.elMeta.textContent = this.room ? `sala ${this.room.code} · ${this.remotes.size + 1}/${this.room.max} · ${ping}${this.session?.mode ? ` · ${this.session.mode}` : this.hostId === this.client.id ? ' · anfitrião' : ''}` : '';
+    const eyes = this.watchers > 0 ? ` · ${this.watchers} assistindo` : '';
+    if (!this.room) this.elMeta.textContent = '';
+    else if (this.spectator) this.elMeta.textContent = `assistindo · sala ${this.room.code} · ${this.remotes.size}/${this.room.max} jogadores${eyes} · ${ping}${this.session?.mode ? ` · ${this.session.mode}` : ''}`;
+    else this.elMeta.textContent = `sala ${this.room.code} · ${this.remotes.size + 1}/${this.room.max}${eyes} · ${ping}${this.session?.mode ? ` · ${this.session.mode}` : this.hostId === this.client.id ? ' · anfitrião' : ''}`;
   }
 
   dispose() {

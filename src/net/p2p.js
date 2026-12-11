@@ -505,9 +505,18 @@ export class OnlineSession {
   }
 
   // escolhe a sala: cria (vira anfitrião), entra por código ou partida rápida
-  async begin({ quick, code, password, create, seed }) {
+  async begin({ quick, code, password, create, seed, watch = false }) {
     await this.lobby.connect();
-    if (create) {
+    this.watching = !!watch;
+    if (watch) {
+      // só assistir: pelo código (se a sala aceita espectadores) ou a sala pública aberta a espectadores com mais gente
+      const r = code ? await this.lobby.request({ t: 'find', code, password: password ?? '' }) : await this.lobby.request({ t: 'watch' });
+      if (r.none) throw new Error('Nenhuma partida aberta para assistir agora. Peça o link de uma sala para quem está jogando.');
+      if (r.info?.watch === 'off') throw new Error('Esta sala não aceita espectadores.');
+      this.code = r.code;
+      this.password = password ?? '';
+      this.role = 'join';
+    } else if (create) {
       await this._host({ ...create, seed });
     } else if (code) {
       const r = await this.lobby.request({ t: 'find', code, password: password ?? '' });
@@ -530,7 +539,7 @@ export class OnlineSession {
     const password = snap ? snap.snap.password : o.password ? String(o.password).slice(0, 32) : '';
     const preview = snap
       ? { name: snap.snap.name, players: 1, max: snap.snap.rules?.maxPlayers ?? 16, mode: snap.snap.rules?.mode, phase: snap.snap.phase, quick: snap.snap.quick, isPublic: snap.snap.isPublic, seed: snap.snap.seed }
-      : { name: o.name, players: 1, max: o.rules?.maxPlayers ?? 16, mode: o.rules?.mode, phase: 'warmup', quick: !!o.quick, isPublic: o.public !== false, seed: o.seed };
+      : { name: o.name, players: 1, max: o.rules?.maxPlayers ?? 16, mode: o.rules?.mode, phase: 'warmup', quick: !!o.quick, isPublic: o.public !== false, seed: o.seed, watch: o.rules?.spectators ?? 'link', specs: 0, maxSpecs: o.rules?.maxSpectators ?? 8 };
     const r = await this.lobby.request({ t: 'host', code: snap?.snap.code, claim: !!snap, key, password, info: preview });
     this.code = r.code;
     this.password = password;

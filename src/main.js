@@ -43,12 +43,15 @@ import { GameAudio } from './audio/gameAudio.js';
 import { sfx } from './audio/bus.js';
 import { Onomato } from './ui/onomato.js';
 import { PerfOverlay } from './ui/perfOverlay.js';
+import { Spectator } from './ui/spectator.js';
 
 // ---------- Seed determinística ----------
 const params = new URLSearchParams(location.search);
 const seedParam = params.get('seed') ?? 'ninjapunk';
-// ?mp = partida rápida online · ?room=CÓDIGO (&pw=senha) entra numa sala · ?server=host:porta
-const onlineAtStart = params.has('mp') || params.has('room');
+// ?mp = partida rápida online · ?room=CÓDIGO (&pw=senha) entra numa sala · ?watch=CÓDIGO só assiste
+// (?watch sem código: a sala pública aberta a espectadores com mais gente)
+const watchAtStart = params.has('watch');
+const onlineAtStart = params.has('mp') || params.has('room') || watchAtStart;
 const BENCH = params.has('bench');
 const seed = /^\d+$/.test(seedParam) ? Number(seedParam) >>> 0 : hashString(seedParam);
 const world = new World(seed); // mesmas camadas do worker, usadas pela física e pelo HUD
@@ -162,9 +165,11 @@ minimap.onHunt = (a) => hunt.setTarget(a);
 let netJoined = false;
 let netTimer = null;
 let netSession = null;
+let spectating = false; // entrou só para assistir: sem jogador local, a câmera segue quem joga
+const spectator = new Spectator({ camera, camCtrl, physics, input });
 // partidas rodam no PC de quem cria a sala; o lobby (Vercel) só acha a sala e liga os jogadores
 // (WebRTC direto, ou ponte pelo lobby quando a rede bloqueia). Ver src/net/p2p.js.
-function startOnline({ quick = false, code = null, password = null, create = null } = {}, cb = {}) {
+function startOnline({ quick = false, code = null, password = null, create = null, spectate = false } = {}, cb = {}) {
   if (net) return net;
   netJoined = false;
   const session = (netSession = new OnlineSession({ url: lobbyUrl(params) }));
@@ -179,7 +184,8 @@ function startOnline({ quick = false, code = null, password = null, create = nul
       u.searchParams.set('scale', room.scale);
       u.searchParams.set('street', room.street);
       u.searchParams.set('gap', room.gap);
-      u.searchParams.set('room', room.code);
+      u.searchParams.set(session.watching ? 'watch' : 'room', room.code);
+      u.searchParams.delete(session.watching ? 'room' : 'watch');
       if (session.password) u.searchParams.set('pw', session.password);
       u.searchParams.set('play', '');
       u.searchParams.delete('mp');
@@ -201,21 +207,39 @@ function startOnline({ quick = false, code = null, password = null, create = nul
     botCount = 0;
     supplyView.apply([...supply.boxes.values()].map((box) => ({ type: 'despawn', box })));
     supply.boxes.clear();
+    if (net.spectator) beginSpectating();
     cb.joined?.();
     enterGame();
   });
   netTimer = setTimeout(() => !netJoined && failOnline('Não deu para ligar ao anfitrião da sala. Tente de novo; se continuar, a sala pode ter fechado.', cb), 25000);
-  cb.status?.(create ? 'criando a sala…' : 'procurando a sala…');
+  cb.status?.(create ? 'criando a sala…' : spectate ? 'procurando a partida…' : 'procurando a sala…');
   session
-    .begin({ quick, code, password, create, seed: seedParam })
+    .begin({ quick, code, password, create, seed: seedParam, watch: spectate })
     .then((r) => {
       if (net?.client !== client) return; // cancelado
-      net.joinCode(r.code, r.password);
+      if (spectate) net.watch(r.code, r.password);
+      else net.joinCode(r.code, r.password);
       client.connect();
     })
     .catch((err) => !netJoined && failOnline(String(err?.message ?? err), cb));
   window.__ninjapunk.net = net;
   return net;
+}
+
+// espectador: o jogador local some (morto e escondido, sem intenção), o minimapa e o HUD de combate
+// saem e a câmera passa para o Spectator
+function beginSpectating() {
+  if (spectating) return;
+  spectating = true;
+  hunt.setTarget(null);
+  me.fighter.dead = true;
+  me.fighter.deadT = 99; // combat._visual esconde o modelo
+  me.lock = null;
+  player.group.visible = false;
+  player.fx.visible = false;
+  const help = document.querySelector('#hud .help');
+  if (help) help.style.display = 'none'; // as teclas do jogador não valem aqui; o Spectator mostra as dele
+  spectator.begin(net, player.position);
 }
 
 function cancelOnline() {
@@ -343,7 +367,7 @@ function pause() {
 }
 function reloadWith(set, drop = []) {
   const u = new URL(location.href);
-  for (const k of ['mp', 'room', 'pw', 'play', 'menu', 'cont', 'bots', ...drop]) u.searchParams.delete(k);
+  for (const k of ['mp', 'room', 'watch', 'pw', 'play', 'menu', 'cont', 'bots', ...drop]) u.searchParams.delete(k);
   for (const [k, v] of Object.entries(set)) u.searchParams.set(k, v);
   location.replace(u);
 }
@@ -472,7 +496,7 @@ window.addEventListener('resize', () => {
   reflection.resize();
 });
 
-window.__ninjapunk = { audio, onomato, net: null, CONFIG, seed, world, chunks, player, renderer, camera, camCtrl, physics, hud, shell, store, settings, combat, bots, spawnBot, input, supply, hunt, minimap, nav, get profile() { return profile; }, get stats() { return stats; } };
+window.__ninjapunk = { audio, onomato, net: null, CONFIG, seed, world, chunks, player, renderer, camera, camCtrl, physics, hud, shell, store, settings, combat, bots, spawnBot, input, supply, hunt, minimap, nav, get profile() { return profile; }, get stats() { return stats; }, spectator, get spectating() { return spectating; } };
 
 const timer = new Timer();
 timer.connect(document);
@@ -482,6 +506,7 @@ const targetFog = new Color();
 const tint = new Color();
 const loading = document.getElementById('loading');
 let started = false;
+let specTarget = null; // jogador que o espectador está seguindo neste quadro (null = câmera livre)
 
 function frame(ts) {
   requestAnimationFrame(frame);
@@ -512,18 +537,38 @@ function frame(ts) {
   const mouse = input.consumeMouse();
   const playing = inGame && !paused;
   // a roda troca de arma; Alt + roda aproxima/afasta a câmera
-  if (playing) {
+  if (playing && spectating) {
+    // o espectador lê as teclas dele e escolhe o foco (quem segue, ou o drone da câmera livre)
+    const sens = input.device === 'kbm' ? settings.get('input.mouseSens') / 100 : 1;
+    const inv = settings.get('input.invertY') ? -1 : 1;
+    specTarget = spectator.update(dt, mouse, sens, inv);
+  } else if (playing) {
     const sens = input.device === 'kbm' ? settings.get('input.mouseSens') / 100 : 1;
     const inv = settings.get('input.invertY') ? -1 : 1;
     camCtrl.applyInput({ dx: mouse.dx * sens, dy: mouse.dy * sens * inv, wheel: input.down('AltLeft', 'AltRight') ? mouse.wheel : 0 });
   } else if (!inGame) camCtrl.yaw += dt * 0.12; // menus: câmera gira devagar em volta do personagem
   menuFraming(dt);
-  combatHud.show(inGame && started);
-  hookInd.show(inGame && started);
-  minimap.show(inGame && started);
+  if (spectating) {
+    // o foco do espectador ocupa o lugar do jogador: chunks, física, reflexo e região seguem a câmera
+    p.copy(spectator.focus);
+    player.velocity.set(0, 0, 0);
+  }
+  combatHud.show(inGame && started && !spectating);
+  hookInd.show(inGame && started && !spectating);
+  minimap.show(inGame && started && !spectating);
+  spectator.show(inGame && started);
   net?.show(inGame && started);
   // pausa no solo congela a simulação; no online a partida segue (sem comandos)
-  if (started && inGame && (!paused || net)) {
+  if (started && inGame && spectating) {
+    // assistindo: só os remotos andam (NetGame) e o combate deles roda; nada é enviado
+    physics.gather(p.x, p.z, 4);
+    net?.update(dt, camCtrl, physics.terrain(p.x, p.z));
+    combat.update(dt, null);
+    camCtrl.lockTarget = null;
+    camCtrl.ads = 0;
+    camCtrl.zoom = 0;
+    spectator.hud(dt);
+  } else if (started && inGame && (!paused || net)) {
     if (contPending) {
       contPending = false;
       const s = session();
@@ -565,8 +610,15 @@ function frame(ts) {
     combatHud.update(dt, combat, input.device);
     hookInd.update(player.cables, input.device);
   }
-  physics.gather(p.x, p.z, camCtrl.distance + 2, camColliders);
-  camCtrl.update(dt, p, physics, camColliders, player);
+  if (spectating && specTarget) {
+    // seguindo alguém: a câmera de terceira pessoa em volta dele (no modo visão, com o yaw/pitch dele)
+    const tp = specTarget.player.position;
+    physics.gather(tp.x, tp.z, camCtrl.distance + 2, camColliders);
+    camCtrl.update(dt, tp, physics, camColliders, specTarget.player);
+  } else if (!spectating || !inGame) {
+    physics.gather(p.x, p.z, camCtrl.distance + 2, camColliders);
+    camCtrl.update(dt, p, physics, camColliders, player);
+  }
   document.body.classList.toggle('in-menu', !inGame);
   if (!inGame) {
     // menus: órbita lenta em volta do personagem ativo (o herói do menu)
@@ -605,7 +657,7 @@ function frame(ts) {
   input.endFrame();
 }
 requestAnimationFrame(frame);
-if (onlineAtStart) startOnline({ code: params.get('room'), password: params.get('pw') });
+if (onlineAtStart) startOnline({ code: (watchAtStart ? params.get('watch') : params.get('room')) || null, password: params.get('pw'), spectate: watchAtStart });
 
 // menus: empurra o personagem para a direita da tela (o painel fica à esquerda)
 let viewShift = 0;
