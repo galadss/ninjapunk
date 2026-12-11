@@ -1,4 +1,4 @@
-import { ACCESSORIES, ARMS_L, ARMS_R, ATTRS, BODIES, HEADS, LEGS, LONGGUNS, MELEE, SIDEARMS, byId } from './catalog.js';
+import { ACCESSORIES, ARMS_L, ARMS_R, ATTRS, BODIES, HEADS, LEGS, LONGGUNS, MELEE, PART_KEYS, SIDEARMS, byId } from './catalog.js';
 
 // Perfil do jogador (nome, corpo, peças, armas, acessório, atributos) e o cálculo dos stats finais.
 // Puro: usado pelo cliente (lobby, jogo) e pelo servidor (validação e dano).
@@ -77,13 +77,16 @@ export function equipped(profile) {
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
-// stats finais = atributos distribuídos + modificadores das peças + tipo de corpo, e os derivados
-export function computeStats(profile) {
+// stats finais = atributos distribuídos + modificadores das peças + tipo de corpo, e os derivados.
+// broken: peças destruídas na partida ({ armL: true, ... }): só a armação sobra, sem bônus nem habilidade
+export function computeStats(profile, broken = null) {
   const eq = equipped(profile);
+  const isBroken = (k) => !!broken?.[k] && k !== 'head';
   const attrs = { ...profile.attrs };
   const bonus = Object.fromEntries(ATTRS.map((a) => [a.key, 0]));
   const fx = { crit: 0, air: 1, gasRegen: 1, wall: 1, regen: 0, speed: 1, jump: 1 };
-  for (const part of Object.values(eq)) {
+  for (const [slot, part] of Object.entries(eq)) {
+    if (isBroken(slot)) continue;
     for (const [k, v] of Object.entries(part.mods || {})) bonus[k] += v;
     for (const src of [part.fx, part.move]) {
       for (const [k, v] of Object.entries(src || {})) {
@@ -99,6 +102,20 @@ export function computeStats(profile) {
   const armor = Math.max(0, def * 4 + b.armor);
   const w = eq.melee;
   const dmg = (1 + 0.06 * (str - ATTR_BASE)) * b.damage;
+  // vida e armadura de cada peça; peso total muda a velocidade (a armação de uma peça quebrada pesa 1)
+  const vitK = (1 + 0.075 * (vit - ATTR_BASE)) * b.hp;
+  const partHp = {};
+  const partRed = {};
+  let wt = 0;
+  for (const k of PART_KEYS) {
+    const part = eq[k];
+    partHp[k] = Math.max(1, Math.round((part.hp ?? 80) * vitK));
+    const a = Math.max(0, armor + (part.armor ?? 0));
+    partRed[k] = a / (a + 60);
+    wt += isBroken(k) ? 1 : part.wt ?? 3;
+  }
+  const legsOff = isBroken('legs');
+  const abl = (k) => (isBroken(k) ? null : eq[k].ability);
   return {
     attrs,
     bonus,
@@ -109,17 +126,21 @@ export function computeStats(profile) {
     accessory: eq.accessory,
     parts: { head: eq.head, armL: eq.armL, armR: eq.armR, legs: eq.legs },
     // habilidades por tecla: 1-4 peças, Z arma em mãos (resolvida no combate), X acessório
-    abilities: { 1: eq.head.ability, 2: eq.armL.ability, 3: eq.armR.ability, 4: eq.legs.ability, X: eq.accessory.active ?? null },
+    abilities: { 1: abl('head'), 2: abl('armL'), 3: abl('armR'), 4: abl('legs'), X: eq.accessory.active ?? null },
+    partHp,
+    partRed,
+    weight: wt,
+    broken: { ...(broken || {}), head: false },
     fx,
-    hp: Math.round((100 + 12 * vit) * b.hp),
+    hp: PART_KEYS.reduce((t, k) => t + partHp[k], 0), // soma das peças (a morte vem da cabeça)
     damage: dmg,
     attackSpeed: clamp(1 + 0.03 * (agi - ATTR_BASE), 0.7, 1.5),
-    moveSpeed: clamp((1 + 0.012 * (agi - ATTR_BASE)) * b.speed * fx.speed, 0.82, 1.2),
-    jump: clamp((1 + 0.006 * (agi - ATTR_BASE)) * fx.jump, 0.95, 1.12),
+    moveSpeed: clamp((1 + 0.012 * (agi - ATTR_BASE)) * b.speed * fx.speed * (1 - 0.012 * (wt - 12)), 0.82, 1.2) * (legsOff ? 0.72 : 1),
+    jump: clamp((1 + 0.006 * (agi - ATTR_BASE)) * fx.jump, 0.95, 1.12) * (legsOff ? 0.8 : 1),
     staminaDrain: 1 / (1 + 0.06 * (end - ATTR_BASE)),
     staminaRegen: clamp(1 + 0.06 * (end - ATTR_BASE), 0.6, 1.8),
     cooldown: 1 / (1 + 0.05 * (foc - ATTR_BASE)),
-    reduction: armor / (armor + 60),
+    reduction: partRed.head, // a do núcleo (cada peça tem a sua em partRed)
     crit: clamp(0.05 + 0.006 * agi + fx.crit, 0, 0.6),
     // golpe leve e pesado com a arma corpo a corpo, já com força e corpo
     hit: { light: w.damage * dmg, heavy: w.damage * 2.2 * dmg },
@@ -135,7 +156,7 @@ export function movementMods(stats) {
     staminaRegen: stats.staminaRegen,
     air: stats.fx.air,
     gasRegen: stats.fx.gasRegen,
-    wall: stats.fx.wall,
+    wall: stats.fx.wall * (stats.broken?.legs ? 0.7 : 1),
     noRoll: !!stats.fx.noRoll,
   };
 }

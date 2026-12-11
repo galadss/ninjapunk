@@ -1,5 +1,6 @@
 import { AdditiveBlending, BoxGeometry, Color, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, OctahedronGeometry, TorusGeometry, Vector3 } from 'three';
-import { SUPPLY_KINDS } from './supply.js';
+import { SUPPLY_KINDS, partInfo } from './supply.js';
+import { PART_NAMES } from './catalog.js';
 
 // Desenho das caixas de suprimento: caixote escuro com faixas de neon da cor do tipo, um ícone
 // girando em cima, feixe de luz nos lançamentos aéreos (que caem do céu) e marcadores na tela.
@@ -20,6 +21,24 @@ function iconFor(kind, mat) {
     g.add(new Mesh(new BoxGeometry(0.34, 0.1, 0.1), mat), new Mesh(new BoxGeometry(0.1, 0.34, 0.1), mat));
   } else if (kind === 'shield') {
     g.add(new Mesh(new TorusGeometry(0.16, 0.035, 6, 6), mat));
+  } else if (kind === 'part:head') {
+    g.add(new Mesh(new BoxGeometry(0.26, 0.22, 0.24), mat));
+    const v = new Mesh(new BoxGeometry(0.28, 0.05, 0.05), mat);
+    v.position.set(0, 0.02, 0.13);
+    g.add(v);
+  } else if (kind === 'part:armL' || kind === 'part:armR') {
+    const u = new Mesh(new BoxGeometry(0.12, 0.26, 0.12), mat);
+    u.position.y = 0.14;
+    const f = new Mesh(new BoxGeometry(0.15, 0.24, 0.15), mat);
+    f.position.y = -0.12;
+    g.add(u, f);
+    g.rotation.z = kind === 'part:armL' ? 0.35 : -0.35;
+  } else if (kind === 'part:legs') {
+    for (const x of [-0.09, 0.09]) {
+      const l = new Mesh(new BoxGeometry(0.1, 0.44, 0.12), mat);
+      l.position.x = x;
+      g.add(l);
+    }
   } else {
     g.add(new Mesh(new OctahedronGeometry(0.2), mat));
   }
@@ -65,7 +84,14 @@ export class SupplyView {
       st.position.y = s * y;
       g.add(st);
     }
-    const icon = iconFor(b.kind === 'drop' || b.kind === 'loot' ? 'drop' : b.kind, glow);
+    const part = b.kind === 'part';
+    if (part) {
+      crate.scale.set(0.7, 0.18, 0.7); // peça: base baixa com o holograma da peça girando em cima
+      crate.position.y = 0.09;
+      for (const c of g.children.slice(1)) c.visible = false;
+    }
+    const icon = iconFor(b.kind === 'drop' || b.kind === 'loot' ? 'drop' : part ? `part:${b.part?.slot}` : b.kind, glow);
+    if (part) icon.scale.setScalar(1.8);
     icon.position.y = s + 0.45;
     g.add(icon);
     let beam = null;
@@ -80,7 +106,8 @@ export class SupplyView {
     const mark = document.createElement('div');
     mark.className = `smark ${b.kind}`;
     mark.style.setProperty('--c', `#${k.color.toString(16).padStart(6, '0')}`);
-    mark.innerHTML = `<i></i><span></span>`;
+    const info = part ? partInfo(b.part) : null;
+    mark.innerHTML = info ? `<i></i><b>${PART_NAMES[b.part.slot]}: ${info.name}</b><span></span>` : `<i></i><span></span>`;
     this.layer.appendChild(mark);
     this.items.set(b.id, { b, g, icon, beam, y, mark, dist: mark.querySelector('span'), t: Math.random() * 6 });
   }
@@ -104,7 +131,7 @@ export class SupplyView {
     for (const it of this.items.values()) {
       it.t += dt;
       it.icon.rotation.y = it.t * 2;
-      it.icon.position.y = (it.b.kind === 'drop' ? 1.3 : it.b.kind === 'loot' ? 0.55 : 0.85) + 0.45 + Math.sin(it.t * 3) * 0.08;
+      it.icon.position.y = (it.b.kind === 'drop' ? 1.3 : it.b.kind === 'loot' ? 0.55 : it.b.kind === 'part' ? 0.5 : 0.85) + 0.45 + Math.sin(it.t * 3) * 0.08;
       // lançamento aéreo: cai do céu (b.fall s até o chão)
       const fall = it.b.fall ?? 0;
       it.g.position.y = it.y + fall * fall * 4;
@@ -112,7 +139,7 @@ export class SupplyView {
       if (!show) continue;
       _v.set(it.b.x, it.g.position.y + 1.6, it.b.z);
       const d = _v.distanceTo(playerPos);
-      const far = it.b.kind === 'drop' ? 600 : 70;
+      const far = it.b.kind === 'drop' ? 600 : it.b.kind === 'part' ? 45 : 70;
       if (d > far) {
         it.mark.style.display = 'none';
         continue;

@@ -128,6 +128,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0614; }
 .lb-card .nm { font-weight: 700; color: #fff; }
 .lb-card .n { display: inline-block; min-width: 18px; color: #ff8ae8; }
 .lb-card .mods, .lb-card .ds, .lb-card .pas, .lb-card .act { font-size: 11px; margin-top: 2px; }
+.lb-card .mods .pst { color: #b6ff3a; }
 .lb-card .ds { color: #8fa2c0; }
 .lb-card .pas { color: #9be7a8; }
 .lb-card .act { color: #ffd27a; }
@@ -218,6 +219,23 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0614; }
 .vbar.sh .fill { background: linear-gradient(90deg, #00b8ff, #7df4ff); box-shadow: 0 0 6px #00e5ff; }
 .vbar.sh.up { border-color: #7df4ff; } .vbar.sh.broken .fill { background: #555; box-shadow: none; }
 @keyframes pulse { from { border-color: rgba(255, 32, 80, 0.3); } to { border-color: #ff2050; } }
+/* vida por peça: cabeça larga em cima; braços e pernas em 3 colunas */
+.vparts { display: grid; grid-template-columns: 1fr 1fr 1fr; column-gap: 4px; }
+.vparts .part-head { grid-column: 1 / -1; height: 16px; } .vparts .part-head span { line-height: 16px; }
+.vparts .vbar span b { font-weight: 600; color: #ffd0d8; margin-right: 3px; } .vparts .vbar span em { font-style: normal; }
+.vparts .vbar:not(.part-head) span { font-size: 9px; left: 4px; } .vparts .vbar:not(.part-head) span b { display: block; line-height: 9px; padding-top: 1px; font-size: 8px; }
+.vparts .vbar:not(.part-head) { height: 22px; } .vparts .vbar:not(.part-head) span em { display: block; line-height: 10px; }
+.vparts .part-legs .fill, .vparts .part-armL .fill, .vparts .part-armR .fill { background: linear-gradient(90deg, #ff8a20, #ffc070); box-shadow: 0 0 6px #ff8a20; }
+.vparts .vbar.broken { border-color: #ff2050; background: repeating-linear-gradient(-45deg, rgba(255, 32, 80, 0.18) 0 4px, rgba(10, 6, 20, 0.8) 4px 8px); }
+.vparts .vbar.broken span em { color: #ff6a80; font-size: 7px; letter-spacing: 0; }
+.partprompt { position: absolute; left: 50%; top: 64%; transform: translateX(-50%); min-width: 300px; max-width: 420px; padding: 8px 12px; background: rgba(8, 14, 6, 0.82); border: 1px solid #b6ff3a; box-shadow: 0 0 12px rgba(182, 255, 58, 0.35); color: #e8ffd0; font-size: 11px; letter-spacing: 1px; text-align: center; opacity: 0; transition: opacity 0.15s; pointer-events: none; }
+.partprompt.on { opacity: 1; }
+.partprompt .pt { font-size: 12px; color: #b6ff3a; } .partprompt .pt b { color: #fff; }
+.partprompt .ps { display: flex; gap: 10px; justify-content: center; margin: 4px 0; } .partprompt .ps .up { color: #7dff9a; } .partprompt .ps .down { color: #ff7a8a; }
+.partprompt .pa { font-size: 10px; color: #c8d8b8; margin-bottom: 4px; }
+.partprompt kbd { display: inline-block; min-width: 16px; padding: 0 4px; border: 1px solid #b6ff3a; border-radius: 3px; color: #b6ff3a; font: inherit; }
+.plate .pp { display: flex; gap: 2px; justify-content: center; margin-top: 2px; } .plate .pp i { width: 8px; height: 3px; background: #ff9a30; } .plate .pp i.off { background: #444; outline: 1px solid #ff2050; }
+.smark.part i { border-radius: 50%; transform: none; } .smark.part b { display: block; font-weight: 600; white-space: nowrap; }
 .vstatus { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px; }
 .vstatus i { font-style: normal; font-size: 9px; letter-spacing: 1px; padding: 1px 5px; border: 1px solid; border-radius: 2px; }
 .vstatus .stun { color: #c8a0ff; } .vstatus .slow { color: #8fd8ff; } .vstatus .burn { color: #ff7a1a; } .vstatus .poison { color: #7dff3a; }

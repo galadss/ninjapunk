@@ -117,7 +117,7 @@ await B.evaluate(() => {
   const srcA = [...net.remotes.values()][0].actor;
   combat.local.fighter.invulnT = 0;
   combat.local.fighter.absorb = 0;
-  combat._damage(srcA, combat.local, { dmg: 9999, kind: 'shot', parryable: false });
+  combat._damage(srcA, combat.local, { dmg: 9999, kind: 'shot', parryable: false, part: 'head' });
 });
 const score = await until(A, () => {
   const n = window.__ninjapunk.net;

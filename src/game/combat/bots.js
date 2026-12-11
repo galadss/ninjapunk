@@ -96,8 +96,9 @@ export class Bot {
     this.stuckT = 0;
     this.prefer = Math.random() < 0.5 ? 'sidearm' : 'longgun';
     this.actor = combat.addActor(this.player, this.stats, {
-      id: `bot${index}`, name: this.profile.name, team: 'bots', bot: this, input: this.vin, color: parseInt(this.profile.look.neon.slice(1), 16),
+      id: `bot${index}`, name: this.profile.name, team: 'bots', bot: this, input: this.vin, color: parseInt(this.profile.look.neon.slice(1), 16), profile: this.profile,
     });
+    combat.refit(this.actor);
   }
 
   dispose() {

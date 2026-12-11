@@ -4,6 +4,7 @@ import { applyAppearance, animateAppearance } from '../player/appearance.js';
 import { computeStats, movementMods, sanitizeProfile } from '../game/stats.js';
 import { applySupply } from '../game/supply.js';
 import { COLORS } from '../game/combat/fx.js';
+import { PARTS } from '../game/combat/fighter.js';
 import { F, IntentAccumulator, TICK_HZ, packState, unpackState, worldGen } from './protocol.js';
 import { CONFIG } from '../config.js';
 
@@ -16,6 +17,7 @@ const EXTRAP = 250; // ms máximos de extrapolação quando faltam pacotes
 const lerp = (a, b, t) => a + (b - a) * t;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const lerpAng = (a, b, t) => a + wrap(b - a) * t;
+const now = () => performance.now();
 const PHASE_NAME = { warmup: 'AQUECIMENTO', countdown: 'COMEÇANDO EM', match: 'MATA-MATA', results: 'FIM DA PARTIDA' };
 
 class RemoteCam {
@@ -44,7 +46,8 @@ class Remote {
     this.player.setMods(movementMods(this.stats));
     this.player.group.visible = false; // aparece no primeiro estado
     game.scene.add(this.player.group, this.player.fx);
-    this.actor = game.combat.addActor(this.player, this.stats, { remote: true, netId: this.id, id: this.id, name: this.name, team: this.id, color: COLORS.enemy });
+    this.actor = game.combat.addActor(this.player, this.stats, { remote: true, netId: this.id, id: this.id, name: this.name, team: this.id, color: COLORS.enemy, profile: this.profile });
+    game.combat.refit(this.actor);
     this.actor.fighter.kills = pub.kills ?? 0;
     this.actor.fighter.deaths = pub.deaths ?? 0;
     this.away = !!pub.away;
@@ -65,10 +68,10 @@ class Remote {
   setProfile(p) {
     this.profile = sanitizeProfile(p);
     this.name = this.profile.name;
-    applyAppearance(this.player.rig, this.profile, this.player.animator);
-    this.stats = computeStats(this.profile);
-    this.player.setMods(movementMods(this.stats));
-    this.game.combat.setStats(this.actor, this.stats);
+    // é a montagem atual dele (com peças trocadas nos drops); quem trocou entra com vida cheia, e a
+    // vida das peças continua vindo no estado
+    this.game.combat.setProfile(this.actor, this.profile);
+    this.stats = this.actor.stats;
     this.actor.fighter.name = this.name;
   }
 
@@ -135,7 +138,7 @@ class Remote {
     o.camPitch = lerp(a.camPitch, b.camPitch, t);
     if (a.faceYaw != null && b.faceYaw != null) o.faceYaw = lerpAng(a.faceYaw, b.faceYaw, t);
     // âncoras dos cabos seguem o estado mais novo quando mudam
-    if (t > 0.5) Object.assign(o, { swing: b.swing, hook0: b.hook0, hook1: b.hook1, flags: b.flags, hp: b.hp, shield: b.shield, slot: b.slot });
+    if (t > 0.5) Object.assign(o, { swing: b.swing, hook0: b.hook0, hook1: b.hook1, flags: b.flags, hp: b.hp, shield: b.shield, slot: b.slot, ph: b.ph });
     return o;
   }
 
@@ -198,8 +201,17 @@ class Remote {
       f.respawn();
       pl.group.visible = true;
     }
-    f.maxHp = s.maxHp || f.maxHp;
-    f.hp = dead ? 0 : s.hp;
+    // vida por peça (cabeça, braço esq., braço dir., pernas); peça que zerou vira esqueleto aqui também
+    if (s.ph) {
+      let changed = false;
+      PARTS.forEach((k, i) => {
+        const p = f.part[k];
+        const v = dead && k === 'head' ? 0 : Math.max(0, Math.min(p.max, s.ph[i] ?? p.hp));
+        if ((p.hp <= 0) !== (v <= 0)) changed = true;
+        p.hp = v;
+      });
+      if (changed && !dead) this.game.combat.refit(this.actor);
+    } else f.hp = dead ? 0 : s.hp;
     f.shield = s.shield;
     f.stealthT = s.flags & F.stealth ? Math.max(f.stealthT, 0.2) : 0;
     f.scanT = s.flags & F.scan ? Math.max(f.scanT, 0.2) : 0;
@@ -315,6 +327,15 @@ export class NetGame {
       }
     });
     c.on('grant', (m) => {
+      if (m.kind === 'part') {
+        // troca aprovada pelo anfitrião: entra com vida cheia e a montagem nova vai para todos
+        if (m.part && !this.me.fighter.dead) {
+          this.combat.swapPart(this.me, m.part.slot, m.part.id);
+          this.hud.partSwapped(m.part);
+          this.gamepad?.vibrate(0.4, 80);
+        }
+        return;
+      }
       const got = applySupply(this.me.fighter, m.kind);
       this.hud.toast(`+ ${got.join(' · ')}`);
       this.gamepad?.vibrate(0.3, 60);
@@ -417,6 +438,17 @@ export class NetGame {
     this.client.send({ t: 'hurt', by: src?.netId ?? (src?.local ? this.client.id : null), dmg: Math.round(r.dealt), crit: !!h.crit, kind: h.kind, parried: !!r.parried, blocked: !!r.blocked, broke: !!r.broke });
   }
 
+  requestSwap(id) {
+    if (now() - (this._swapT ?? 0) < 500) return;
+    this._swapT = now();
+    this.client.send({ t: 'swap', id });
+  }
+
+  // montagem atual (peça trocada num drop, ou de volta à da Oficina ao renascer)
+  sendKit(kit) {
+    this.client.send({ t: 'profile', profile: kit });
+  }
+
   sendKill(src) {
     this.client.send({ t: 'kill', by: src && src !== this.me ? src.netId : null });
   }
@@ -491,7 +523,7 @@ export class NetGame {
       const p = me.pos;
       if (!me.fighter.dead && Math.abs(p.y - groundY) < 2.5) {
         for (const b of this.boxes.values()) {
-          if (b.fall > 0) continue;
+          if (b.fall > 0 || b.kind === 'part') continue; // peça: só segurando F (requestSwap)
           if ((b.x - p.x) ** 2 + (b.z - p.z) ** 2 > 2.4 * 2.4) continue; // o servidor confere com folga
           if (now - (this.picking.get(b.id) ?? 0) < 600) continue;
           this.picking.set(b.id, now);

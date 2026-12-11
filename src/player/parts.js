@@ -45,6 +45,54 @@ export function frame(P, rig, m, k = 1) {
   }
 }
 
+// ---------------- esqueleto robótico (o que sobra de uma peça destruída) ----------------
+// Armação mais grossa que a interna, com pistões, juntas em disco, garra no lugar da mão e fios
+// vermelhos arrebentados no ombro/quadril. Fica escondido até a peça quebrar (setPartBroken).
+function boneBars(c, m, len, y0, w, r) {
+  for (const sx of [1, -1]) M(c, cyl(r, r * 0.85, len, 6), m.frame, sx * w, y0 - len / 2, 0);
+  M(c, cyl(r * 1.4, r * 1.4, len * 0.55, 6), m.joint, 0, y0 - len * 0.45, -w * 1.2); // pistão
+  M(c, cyl(r * 0.7, r * 0.7, len * 0.4, 6), m.frame, 0, y0 - len * 0.82, -w * 1.2);
+}
+function frayed(c, m, x, y = 0) {
+  M(c, torus(0.05, 0.01, 3, 8), x.red, 0, y, 0, Math.PI / 2);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    M(c, cyl(0.004, 0.004, 0.06, 4), x.red, Math.cos(a) * 0.035, y + 0.02, Math.sin(a) * 0.035, Math.cos(a) * 0.6, 0, Math.sin(a) * 0.6);
+  }
+}
+export function skeletonArm(P, arm, m, x, k = 1) {
+  const s = Math.sign(arm.upper.position.x) || 1;
+  const u = P(arm.upper), f = P(arm.fore), hd = P(arm.hand);
+  frayed(u, m, x, 0.01);
+  M(u, ball(0.055), m.joint);
+  boneBars(u, m, 0.24, -0.03, 0.026 * k, 0.014 * k);
+  M(f, cyl(0.055, 0.055, 0.07, 10), m.joint, 0, 0, 0, 0, 0, Math.PI / 2);
+  M(f, cyl(0.02, 0.02, 0.09, 6), m.frame, 0, 0, 0, 0, 0, Math.PI / 2);
+  boneBars(f, m, 0.22, -0.03, 0.022 * k, 0.012 * k);
+  M(f, cyl(0.003, 0.003, 0.2, 4), x.red, -s * 0.03, -0.12, 0.02, 0.1, 0, 0);
+  // garra: palma, 3 dedos e polegar
+  M(hd, ball(0.03), m.joint);
+  M(hd, blk(0.06, 0.035, 0.05, 0.008), m.frame, 0, -0.04, 0);
+  for (let i = 0; i < 3; i++) {
+    M(hd, blk(0.012, 0.05, 0.012, 0.003), m.joint, (i - 1) * 0.02, -0.08, 0.01, 0.25);
+    M(hd, blk(0.01, 0.035, 0.01, 0.003), m.frame, (i - 1) * 0.02, -0.115, 0.025, 0.6);
+  }
+  M(hd, blk(0.012, 0.04, 0.012, 0.003), m.joint, -s * 0.035, -0.055, 0.02, 0.3, 0, -s * 0.5);
+}
+export function skeletonLeg(P, rig, l, m, x, k = 1) {
+  const t = P(l.thigh), sh = P(l.shin), ft = P(l.foot);
+  frayed(t, m, x, 0.02);
+  M(t, ball(0.06), m.joint);
+  boneBars(t, m, 0.38, -0.03, 0.032 * k, 0.017 * k);
+  M(sh, cyl(0.06, 0.06, 0.08, 10), m.joint, 0, 0, 0, 0, 0, Math.PI / 2);
+  M(sh, blk(0.06, 0.05, 0.03, 0.008), m.frame, 0, 0.0, 0.05); // rótula
+  boneBars(sh, m, 0.36, -0.03, 0.028 * k, 0.015 * k);
+  M(ft, ball(0.045), m.joint);
+  M(ft, blk(0.07, 0.025, 0.16, 0.006), m.frame, 0, -0.05, 0.04);
+  for (let i = 0; i < 3; i++) M(ft, blk(0.014, 0.014, 0.06, 0.003), m.joint, (i - 1) * 0.025, -0.055, 0.14, 0.15);
+  M(ft, blk(0.04, 0.02, 0.04, 0.004), m.joint, 0, -0.05, -0.06);
+}
+
 // punho-luva grosso (assinatura do robô de peças)
 export function fist(c, m, s, k = 1, mat = m.white) {
   const g = G(c, 0, 0, 0, 0, 0, 0, k);

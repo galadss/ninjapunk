@@ -29,6 +29,7 @@ export const BINDINGS = {
   toggleRanged: [2, 'G'],
   reload: [2, 'G (segurar)'],
   toggleMelee: [3, 'F'],
+  swapPart: [3, 'F (segurar perto da peça)'],
   swing: [3, 'R'],
   hookL: [4, 'Q'],
   hookR: [5, 'E'],
@@ -141,8 +142,14 @@ export class GamepadInput {
     // G: o próprio combate mede toque/segurar
     this._set('KeyG', b[2]);
     // cima: toque F, segurar linha de balanço
-    if (rel(3) && held0(3) < HOLD) this._tap('KeyF');
-    this._set('KeyR', b[3] && heldFor(3) >= HOLD);
+    if (this.input.partNear) {
+      // perto de uma peça no chão: o botão vira F segurado (toque alterna corpo a corpo, segurar troca)
+      this._set('KeyF', b[3]);
+      this._set('KeyR', false);
+    } else {
+      if (rel(3) && held0(3) < HOLD) this._tap('KeyF');
+      this._set('KeyR', b[3] && heldFor(3) >= HOLD);
+    }
     this._set('KeyQ', b[4]);
     this._set('KeyE', b[5]);
     this._set('Mouse2', b[6]);

@@ -16,12 +16,13 @@
 //   create  { name?, password?, rules?, public? }      cria sala (e entra)
 //   join    { code?, password? }                       sem code = partida rápida (sala pública)
 //   leave   {}
-//   s       { d: packState, i: intent }                20 Hz
+//   s       { d: packState, i: intent }                20 Hz (d[28] = vida das 4 peças)
 //   profile { profile }                                trocou de personagem na sala
 //   hurt    { by, dmg, crit, kind, parried, blocked, broke }  a vítima levou dano
 //   kill    { by }                                     a vítima morreu (by = id ou null)
 //   fx      { to, stun }                               aparar atordoa o atacante (só ele aplica)
 //   pick    { id }                                     pegou a caixa id
+//   swap    { id }                                     segurou F perto da peça id (troca a dele)
 //   start / rules { rules } / kick { id }              só o anfitrião
 //   chat    { text }
 //   ping    { c }
@@ -31,7 +32,7 @@
 //   player+ { p }  player- { id }  away { id, on }  profile { id, profile }  host { id }
 //   snap    { p: { id: [ { d, i } ... ] } }            estados desde o último tick
 //   hurt    { id, by, dmg, crit, kind, parried, blocked, broke }
-//   kill    { id, by, score }      fx { from, stun }    grant { kind, id }
+//   kill    { id, by, score }      fx { from, stun }    grant { kind, id, part? }
 //   supply  { ev: [ { type, box, by } ] }
 //   match   { state, timeLeft, scores, winner? }       ciclo: warmup -> countdown -> match -> results
 //   chat    { id, text }           pong { c, s }
@@ -47,6 +48,7 @@ export function worldGen(cfg) {
 }
 
 const SLOTS = ['melee', 'sidearm', 'longgun'];
+const PART_ORDER = ['head', 'armL', 'armR', 'legs']; // vida por peça no fim do estado (d[28])
 export const F = {
   ground: 1, wallRun: 2, slide: 4, crawl: 8, latch: 16, glide: 32, ninja: 64, gas: 128,
   shield: 256, dead: 512, wallV: 1024, stun: 2048, stealth: 4096, reload: 8192, scan: 16384,
@@ -87,6 +89,7 @@ export function packState(pl, f, camYaw, camPitch) {
     anc(c.swing.attached, c.swing.anchor), anc(c.hooks[0].attached, c.hooks[0].anchor), anc(c.hooks[1].attached, c.hooks[1].anchor),
     f ? SLOTS.indexOf(f.slot) : 0, f ? Math.round(f.hp) : 100, f ? r2(f.shield) : 1, pl.surface === 'terrain' ? 0 : 1,
     f ? Math.round(f.maxHp) : 100, r2(s.landed ?? 0),
+    f?.part ? PART_ORDER.map((k) => Math.ceil(f.part[k].hp)) : 0,
   ];
 }
 
@@ -98,7 +101,7 @@ export function unpackState(d) {
     roll: d[11], bullet: d[12], flip: d[13], impact: d[14],
     wnx: d[15], wnz: d[16], wtx: d[17], wtz: d[18],
     swing: d[19] || null, hook0: d[20] || null, hook1: d[21] || null,
-    slot: SLOTS[d[22]] ?? 'melee', hp: d[23], shield: d[24], surface: d[25] ? 'other' : 'terrain', maxHp: d[26] ?? 100, landed: d[27] ?? 0,
+    slot: SLOTS[d[22]] ?? 'melee', hp: d[23], shield: d[24], surface: d[25] ? 'other' : 'terrain', maxHp: d[26] ?? 100, landed: d[27] ?? 0, ph: Array.isArray(d[28]) ? d[28] : null,
   };
 }
 
