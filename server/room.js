@@ -97,7 +97,7 @@ export class Room {
 
   describe() {
     const seedParam = this.seedName;
-    return { ...this.info(), seed: seedParam, gen: GEN, scale: CONFIG.worldScale, street: CONFIG.streetScale, gap: CONFIG.gapScale, rules: this.rules, host: this.host?.id ?? null, timeLeft: this.timeLeft() };
+    return { ...this.info(), seed: seedParam, gen: GEN, scale: CONFIG.worldScale, street: CONFIG.streetScale, gap: CONFIG.gapScale, rules: this.rules, host: this.host?.id ?? null, timeLeft: this.timeLeft(), arena: this.director?.arena ?? null };
   }
 
   // [id, abates, mortes, assistências], melhor primeiro
@@ -119,6 +119,7 @@ export class Room {
     this.world ??= new World(this.seed);
     this.supply ??= new SupplyDirector(this.world, this.seed, { scale: CONFIG.worldScale });
     this.director ??= createDirector({ world: this.world, seed: this.seed, rules: this.rules });
+    this.supply.inside = (x, z) => this.director.inside(x, z, 10);
   }
 
   _sendSpawn(c, p) {
@@ -179,8 +180,9 @@ export class Room {
     this.clients.set(c.id, c);
     this.host ??= c;
     // quem chega nasce longe dos que já estão jogando (sozinho na sala, fica onde está)
+    // mapa finito: sempre (todo mundo começa dentro da cúpula)
     const others = this.players().filter((p) => p.id !== c.id && p.alive);
-    const sp = others.length ? this.director.spawnFor(c.id, this.players()) : null;
+    const sp = others.length || this.director.arena ? this.director.spawnFor(c.id, this.players()) : null;
     c.send({
       t: 'joined',
       room: this.describe(),

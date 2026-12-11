@@ -44,6 +44,12 @@ export class Cables {
     return this.swing.attached || this.anyHook;
   }
 
+  // mapa finito: nada prende além da cúpula (arena = { x, z, r } ou null)
+  _inArena(pt) {
+    const a = this.arena;
+    return !a || Math.hypot(pt.x - a.x, pt.z - a.z) <= a.r;
+  }
+
   detachAll() {
     this.swing.attached = false;
     for (const h of this.hooks) h.attached = false;
@@ -56,7 +62,7 @@ export class Cables {
     const sw = this.swing;
     if (input.takePress('KeyR') && !sw.attached && !player.state.crawl) {
       physics.gather(p.x, p.z, C.swingRange + 8, this.far);
-      if (this._findSwingAnchor(p, v, cam, physics, sw.anchor)) {
+      if (this._findSwingAnchor(p, v, cam, physics, sw.anchor) && this._inArena(sw.anchor)) {
         if (player.onGround) {
           v.y = Math.max(v.y, P.jump);
           player.onGround = false;
@@ -77,7 +83,7 @@ export class Cables {
     for (const h of this.hooks) {
       if (input.takePress(h.button) && !h.attached) {
         physics.gather(p.x, p.z, C.hookRange + 8, this.far);
-        if (this._aimHook(p, cam, physics, h)) {
+        if (this._aimHook(p, cam, physics, h) && this._inArena(h.anchor)) {
           _o.set(p.x, p.y + HOOK_OFF, p.z);
           h.L = _o.distanceTo(h.anchor);
           h.attached = true;

@@ -169,6 +169,18 @@ export class Minimap {
 
   _drawWorld(ctx, k, drops, big) {
     const hunt = this.hunt;
+    // mapa finito: a cúpula
+    const ar = this.arena;
+    if (ar) {
+      ctx.strokeStyle = '#40e8ff';
+      ctx.lineWidth = (big ? 4 : 3) / k;
+      ctx.shadowColor = '#40e8ff';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(ar.x, ar.z, ar.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
     // trilha
     const path = hunt.path;
     if (hunt.target && path.length >= 4) {

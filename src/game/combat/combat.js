@@ -136,6 +136,7 @@ export class CombatSystem {
     this.gUsed = false;
     this.time = 0;
     this.onKill = null;
+    this.arena = null; // mapa finito { x, z, r } (NetGame liga)
     this.net = null; // multiplayer: NetGame (avisa dano/morte da vítima local, atordoamento do aparar)
     this.partNear = null; // peça no chão ao alcance do jogador local (main/NetGame preenchem)
     this.fT = 0;
@@ -857,6 +858,15 @@ export class CombatSystem {
       const p = ps[i];
       p.t += dt;
       const o = p.o;
+      // mapa finito: a cúpula engole o tiro que tenta atravessar (nos dois sentidos)
+      if (this.arena) {
+        const ins = Math.hypot(p.pos.x - this.arena.x, p.pos.z - this.arena.z) <= this.arena.r;
+        if (p.inArena === undefined) p.inArena = ins;
+        else if (ins !== p.inArena) {
+          ps.splice(i, 1);
+          continue;
+        }
+      }
       if (p.t >= p.life) {
         if (p.aoe) this._explode(p, p.pos);
         ps.splice(i, 1);

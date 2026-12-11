@@ -7,6 +7,7 @@
 import { mulberry32 } from '../../core/prng.js';
 import { MODES } from '../matchRules.js';
 import { pickSpawn, spawnGroup } from './spawn.js';
+import { ARENA, arenaFor, outside } from './arena.js';
 
 export const ASSIST = { window: 10, share: 0.25 }; // s; fração do dano na vítima
 
@@ -18,11 +19,20 @@ export class ModeDirector {
     this.rng = mulberry32((seed ^ 0x6d0de) >>> 0);
     this.time = 0;
     this.ledger = new Map(); // vítima -> [{ by, dmg, t }]
+    this.seed = seed;
+    this.arena = arenaFor(world, seed, rules); // mapa finito: { x, z, r }; infinito: null
   }
 
   setRules(rules) {
+    const mapChanged = rules.map !== this.rules.map;
     this.rules = rules;
     this.mode = MODES[rules.mode] ?? MODES.deathmatch;
+    if (mapChanged) this.arena = arenaFor(this.world, this.seed, rules);
+  }
+
+  // onde pode nascer ou ter caixa (dentro da cúpula, com folga)
+  inside(x, z, margin = ARENA.spawnMargin) {
+    return outside(this.arena, x, z) < -margin;
   }
 
   tick(dt) {
@@ -79,14 +89,20 @@ export class ModeDirector {
   // um jogador renasce: longe dos inimigos vivos; sozinho, perto de onde estava
   spawnFor(id, players) {
     const me = players.find((p) => p.id === id);
-    return pickSpawn(this.world, this.rng, { others: this.enemiesOf(id, players), fallback: me ?? { x: 0, z: 0 } });
+    const accept = this.arena ? (x, z) => this.inside(x, z) : null;
+    // sozinho: perto de onde estava (fora da cúpula ou sem posição: no centro do mapa)
+    let fallback = me && Number.isFinite(me.x) ? me : { x: 0, z: 0 };
+    if (this.arena && !this.inside(fallback.x, fallback.z, 200)) fallback = this.arena;
+    return pickSpawn(this.world, this.rng, { others: this.enemiesOf(id, players).filter((p) => Number.isFinite(p.x)), fallback, accept });
   }
 
   // todos ao mesmo tempo (começo da partida), espalhados em volta de onde o grupo estava
   spawnAll(players) {
     const pos = players.filter((p) => Number.isFinite(p.x));
-    const center = pos.length ? { x: pos.reduce((s, p) => s + p.x, 0) / pos.length, z: pos.reduce((s, p) => s + p.z, 0) / pos.length } : { x: 0, z: 0 };
-    return spawnGroup(this.world, this.rng, players.map((p) => p.id), center);
+    let center = pos.length ? { x: pos.reduce((s, p) => s + p.x, 0) / pos.length, z: pos.reduce((s, p) => s + p.z, 0) / pos.length } : { x: 0, z: 0 };
+    if (this.arena) center = this.arena; // mapa finito: todo mundo começa em volta do centro
+    const accept = this.arena ? (x, z) => this.inside(x, z) : null;
+    return spawnGroup(this.world, this.rng, players.map((p) => p.id), center, undefined, accept);
   }
 
   // ---------- fim ----------

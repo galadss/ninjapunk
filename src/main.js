@@ -16,6 +16,7 @@ import { createReflection } from './world/render/reflection.js';
 import { createCylinders, createStructures } from './world/render/structures.js';
 import { createTerrainPool } from './world/render/terrainPool.js';
 import { createWater } from './world/render/water.js';
+import { createDome } from './world/render/dome.js';
 import { World } from './world/terrain/world.js';
 import { ProfileStore } from './game/profile.js';
 import { computeStats, movementMods } from './game/stats.js';
@@ -145,6 +146,15 @@ const lockVec = new Vector3();
 // pontos nas calçadas (relativos ao traçado das ruas e à escala), lançamentos aéreos e espólio de
 // quem cai. Aqui o "servidor" é local; no multiplayer o diretor roda no servidor.
 const supply = new SupplyDirector(world, seed, { scale: CONFIG.worldScale ?? 1 });
+// mapa finito do online: cúpula, círculo no minimapa, chunks longe dela sem gerar, ganchos presos dentro
+const dome = createDome(scene);
+function setArena(a) {
+  dome.set(a);
+  minimap.arena = a;
+  player.cables.arena = a;
+  const size = CONFIG.chunkSize;
+  chunks.setSkip(a ? (cx, cz) => Math.hypot((cx + 0.5) * size - a.x, (cz + 0.5) * size - a.z) > a.r + size * 1.5 : null);
+}
 const supplyView = new SupplyView(scene, camera, (x, z) => physics.terrain(x, z));
 combat.onKill = (src, tgt) => {
   if (!tgt.local) supply.dropLoot(tgt.pos.x, tgt.pos.z, tgt.kit);
@@ -172,6 +182,7 @@ function startOnline({ quick = false, code = null, password = null, create = nul
   session.attach(client);
   net = new NetGame({
     client, combat, scene, physics, me, supplyView, hud: combatHud, gamepad, seedParam, session,
+    onArena: setArena,
     onWorldMismatch(room) {
       // a sala usa outra cidade: recarrega com a semente e a escala dela e volta para a mesma vaga
       const u = new URL(location.href);
@@ -561,6 +572,7 @@ function frame(ts) {
     camCtrl.zoom = me.railCharge;
     camCtrl.ads += ((me.ads ? 1 : 0) - camCtrl.ads) * (1 - Math.exp(-dt * 12));
     updateSupply(dt);
+    dome.update(dt, p);
     hunt.update(dt, me);
     combatHud.update(dt, combat, input.device);
     hookInd.update(player.cables, input.device);

@@ -47,6 +47,12 @@ export class ChunkManager {
     return this.queue.length + this.inflight.size + this.ready.length;
   }
 
+  // skip(cx, cz) => true: chunk que não precisa existir (mapa finito: longe da cúpula)
+  setSkip(fn) {
+    this.skip = fn;
+    this.center = null; // refaz a lista na próxima atualização
+  }
+
   update(px, pz) {
     const cx = this.chunkCoord(px);
     const cz = this.chunkCoord(pz);
@@ -75,7 +81,7 @@ export class ChunkManager {
 
   _recenter(cx, cz) {
     const R = this.radius;
-    const far = (x, z) => Math.abs(x - cx) > R || Math.abs(z - cz) > R;
+    const far = (x, z) => Math.abs(x - cx) > R || Math.abs(z - cz) > R || !!this.skip?.(x, z);
     for (const [key, chunk] of this.active) {
       if (far(chunk.cx, chunk.cz)) {
         for (const s of this.systems) s.system.clear(chunk.slot);
@@ -89,6 +95,7 @@ export class ChunkManager {
     for (let dz = -R; dz <= R; dz++) {
       for (let dx = -R; dx <= R; dx++) {
         const k = ChunkManager.key(cx + dx, cz + dz);
+        if (this.skip?.(cx + dx, cz + dz)) continue;
         if (!this.active.has(k) && !this.inflight.has(k)) wanted.push({ cx: cx + dx, cz: cz + dz, d: dx * dx + dz * dz });
       }
     }
