@@ -4,12 +4,14 @@ import { PROTO, DEFAULT_PORT } from './protocol.js';
 // (token guardado na aba), ping para medir a latência. Mensagens recebidas vão para on(tipo, fn).
 export function serverUrl(params = new URLSearchParams(location.search)) {
   const s = params.get('server');
-  if (s) return /^wss?:\/\//.test(s) ? s : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${s}/ws`;
+  if (s) return /^wss?:\/\//.test(s) ? s : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${s}/api/ws`;
+  // app Electron: o preload diz qual servidor online usar
+  if (globalThis.__NP_SERVER) return globalThis.__NP_SERVER;
   if (import.meta.env?.VITE_NP_SERVER) return import.meta.env.VITE_NP_SERVER;
   const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
   // servido pelo próprio servidor (npm run server): mesma origem; no Vite (5173): porta 8787
   const port = location.port && location.port !== String(DEFAULT_PORT) && import.meta.env?.DEV ? DEFAULT_PORT : location.port;
-  return `${wsProto}://${location.hostname}${port ? `:${port}` : ''}/ws`;
+  return `${wsProto}://${location.hostname}${port ? `:${port}` : ''}/api/ws`;
 }
 
 const TOKEN_KEY = 'ninjapunk.net.token';
