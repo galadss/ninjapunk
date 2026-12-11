@@ -542,6 +542,7 @@ function frame(ts) {
     const fight = me.fighter.inCombat || me.fighter.slot !== 'melee' ? 1 : 0;
     camCtrl.combat += (fight - camCtrl.combat) * (1 - Math.exp(-dt * 3));
     camCtrl.zoom = me.railCharge;
+    camCtrl.ads += ((me.ads ? 1 : 0) - camCtrl.ads) * (1 - Math.exp(-dt * 12));
     updateSupply(dt);
     hunt.update(dt, me);
     combatHud.update(dt, combat, input.device);

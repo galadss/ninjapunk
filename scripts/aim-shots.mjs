@@ -17,20 +17,26 @@ const cam = { yaw: Math.PI, pitch: 0.2, lookDir: (o) => o.set(0, -0.2, 1).normal
 const DT = 1 / 120;
 const _v = new Vector3();
 
-function sim(slot, target, body = 'medium') {
+function sim(slot, target, o = {}) {
+  const body = o.body ?? 'medium';
   const pl = new Player();
   const prof = defaultProfile();
   prof.look.body = body;
+  if (o.id) prof.gear[slot] = o.id;
   applyAppearance(pl.rig, prof, pl.animator);
   setActiveWeapon(pl.rig, slot);
-  const a = { fighter: { slot, dead: false, reload: null, shieldUp: false, inCombat: true }, aim: target.clone(), player: pl, atk: null, chargeT: 0 };
+  const a = { fighter: { slot, dead: false, reload: o.reload ?? null, shieldUp: false, inCombat: true }, aim: target.clone(), player: pl, atk: null, chargeT: 0 };
   a.pose = new CombatPose(a);
   pl.combatPose = (rig, dt, mode) => a.pose.apply(rig, dt, mode, 0);
   pl.combatAim = (rig, dt, mode) => a.pose.aim(rig, dt, mode);
   pl.faceYaw = Math.atan2(target.x, target.z);
+  const vel = o.vel ?? new Vector3();
   for (let i = 0; i < 180; i++) {
-    pl.position.set(0, 0, 0);
-    pl.velocity.set(0, 0, 0);
+    if (o.reload) o.reload.t = (o.reloadP ?? 0.5) * o.reload.dur * Math.min(1, i / 120);
+    pl.position.addScaledVector(vel, DT);
+    if (!o.vel) pl.position.set(0, 0, 0);
+    a.aim.copy(target).add(pl.position);
+    pl.velocity.copy(vel);
     pl.onGround = true;
     pl.surface = 'terrain';
     phys.gather(0, 0, 4);
@@ -41,9 +47,9 @@ function sim(slot, target, body = 'medium') {
   const m = gun.localToWorld(info.muzzle.clone());
   const tail = gun.localToWorld(new Vector3(info.muzzle.x, info.muzzle.y - 0.3, info.muzzle.z));
   const axis = m.clone().sub(tail).normalize();
-  const want = target.clone().sub(m).normalize();
+  const want = a.aim.clone().sub(m).normalize();
   const err = (Math.acos(Math.min(1, axis.dot(want))) * 180) / Math.PI;
-  return { pl, m, tail, err };
+  return { pl, m, tail, err, aim: a.aim.clone() };
 }
 
 function skeleton(pl) {
@@ -59,8 +65,10 @@ function skeleton(pl) {
 }
 
 function svg(res, target, view) {
+  target = res.aim;
+  const c = res.pl.position;
   const S = view === 'top' ? 120 : 110;
-  const P = (p) => (view === 'top' ? [90 - p.x * S, 150 - p.z * S] : [60 + p.z * S, 260 - p.y * S]);
+  const P = (p) => (view === 'top' ? [90 - (p.x - c.x) * S, 150 - (p.z - c.z) * S] : [60 + (p.z - c.z) * S, 260 - p.y * S]);
   let out = '';
   for (const c of skeleton(res.pl)) {
     const col = c.side > 0 ? '#4aa3ff' : c.side < 0 ? '#ff9a3c' : '#eee';
@@ -96,6 +104,26 @@ for (const slot of ['sidearm', 'longgun']) {
     rows.push({ label: `${slot === 'sidearm' ? 'Pistola' : 'Arma longa'} · ${view === 'top' ? 'de cima (frente = para baixo)' : 'de lado'} · verde = cano, vermelho = linha até o alvo`, frames });
   }
 }
+// posturas por arma, recarga e andando mirando (alvo à frente)
+const front = new Vector3(0, 1.4, 20);
+const extra = [
+  ['Weaver (revólver)', 'sidearm', { id: 'revolver' }],
+  ['uma mão (taser)', 'sidearm', { id: 'taser' }],
+  ['quadril (rotativa)', 'longgun', { id: 'minigun' }],
+  ['recarga pente 40%', 'sidearm', { id: 'revolver', reload: { slot: 'sidearm', kind: 'mag', t: 0, dur: 1.6 }, reloadP: 0.4 }],
+  ['recarga célula 45%', 'longgun', { id: 'plasma', reload: { slot: 'longgun', kind: 'vent', t: 0, dur: 1.4 }, reloadP: 0.45 }],
+  ['de lado 4 m/s', 'sidearm', { vel: new Vector3(-4, 0, 0) }],
+  ['de costas 3 m/s', 'longgun', { vel: new Vector3(0, 0, -3) }],
+];
+for (const view of ['top', 'side']) {
+  const frames = [];
+  for (const [label, slot, o] of extra) {
+    const r = sim(slot, front, o);
+    if (!o.reload) worst = Math.max(worst, r.err);
+    frames.push({ svg: svg(r, front, view), cap: `${label}${o.reload ? '' : ` · ${r.err.toFixed(1)}°`}` });
+  }
+  rows.push({ label: `Posturas, recarga e movimento · ${view === 'top' ? 'de cima' : 'de lado'}`, frames });
+}
 console.log(`maior erro cano x alvo: ${worst.toFixed(2)}°`);
 const html = `<html><body style="margin:0;background:#111;color:#ddd;font:13px sans-serif">${rows
   .map((r) => `<div style="padding:6px 8px">${r.label}</div><div style="display:flex;gap:2px">${r.frames.map((f) => `<div style="text-align:center">${f.svg}<div>${f.cap}</div></div>`).join('')}</div>`)
@@ -103,7 +131,7 @@ const html = `<html><body style="margin:0;background:#111;color:#ddd;font:13px s
 fs.mkdirSync('screenshots', { recursive: true });
 const browser = await puppeteer.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--no-proxy-server'] });
 const page = await browser.newPage();
-await page.setViewport({ width: 1100, height: 100 });
+await page.setViewport({ width: 1290, height: 100 });
 await page.setContent(html, { waitUntil: 'load' });
 await page.screenshot({ path: 'screenshots/mira-palito.png', fullPage: true });
 await browser.close();

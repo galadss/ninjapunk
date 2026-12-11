@@ -4,6 +4,8 @@ import { PART_NAMES } from '../catalog.js';
 import { computeStats, movementMods } from '../stats.js';
 import { CombatPose } from './combatPose.js';
 import { Fighter, PARTS, SLOTS } from './fighter.js';
+// botão que segura a mira no ombro com arma de fogo (no controle, LT vira Mouse2)
+export const ADS_KEY = 'Mouse2';
 import { COLORS, CombatFx } from './fx.js';
 
 // Sistema de combate: lutadores (jogador local e bots, depois os jogadores remotos), golpes corpo a
@@ -276,7 +278,10 @@ export class CombatSystem {
     const it = this._blankIntent();
     it.attackHeld = inp.down('Mouse0');
     it.attackPressed = inp.takePress('Mouse0');
-    it.shield = inp.down('Mouse2');
+    // com arma de fogo na mão, o botão de mira (ADS_KEY) aproxima a câmera no ombro
+    const gunOut = a.fighter.slot !== 'melee';
+    it.ads = gunOut && inp.down(ADS_KEY);
+    it.shield = inp.down('Mouse2') && !(gunOut && ADS_KEY === 'Mouse2');
     if (wheel) it.cycle = Math.sign(wheel);
     // G: toque alterna pistola/pesada, segurar (300 ms) recarrega ou ventila
     if (inp.down('KeyG')) {
@@ -324,7 +329,7 @@ export class CombatSystem {
   }
 
   _blankIntent() {
-    return { attackHeld: false, attackPressed: false, shield: false, cycle: 0, toggleRanged: false, toggleMelee: false, reload: false, dodge: false, lock: false, abilities: [], move: new Vector3(), aim: new Vector3(), switchTo: null, swapPart: null };
+    return { attackHeld: false, attackPressed: false, shield: false, ads: false, cycle: 0, toggleRanged: false, toggleMelee: false, reload: false, dodge: false, lock: false, abilities: [], move: new Vector3(), aim: new Vector3(), switchTo: null, swapPart: null };
   }
 
   _aimFromCamera(a, out) {
@@ -414,6 +419,7 @@ export class CombatSystem {
     const f = a.fighter;
     const pl = a.player;
     a.aim.copy(it.aim);
+    a.ads = !!it.ads && f.slot !== 'melee' && !f.dead;
     a.dodgeCd = Math.max(0, a.dodgeCd - dt);
     a.faceT = Math.max(0, a.faceT - dt);
     a.semiBuffer = Math.max(0, a.semiBuffer - dt);
@@ -510,7 +516,7 @@ export class CombatSystem {
     if (a.lock) {
       a.lock.chest(_v);
       pl.faceYaw = Math.atan2(_v.x - a.pos.x, _v.z - a.pos.z);
-    } else if (a.faceT > 0 || f.shieldUp || (f.slot !== 'melee' && (it.attackHeld || f.reload))) {
+    } else if (a.faceT > 0 || f.shieldUp || (f.slot !== 'melee' && (it.attackHeld || f.reload || a.ads || f.inCombat))) {
       pl.faceYaw = Math.atan2(a.aim.x - a.pos.x, a.aim.z - a.pos.z);
     } else pl.faceYaw = null;
     this._mods(a);
@@ -721,7 +727,7 @@ export class CombatSystem {
     if (a.local) this.gamepad?.vibrate(w.size === 'large' ? 0.5 : 0.25, 50);
     f.stealthT = 0;
     const moving = Math.hypot(a.player.velocity.x, a.player.velocity.z) > 3;
-    let spread = w.spread * (moving && w.id !== 'vespa' ? 1.6 : 1);
+    let spread = w.spread * (moving && w.id !== 'vespa' ? 1.6 : 1) * (a.ads ? 0.6 : 1);
     if (w.id === 'pulse' && g.burst <= 3) spread = 0;
     if (f.has('accuracy')) spread = 0;
     const dmg = w.damage * f.damageMul * m;
