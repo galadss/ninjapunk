@@ -1,5 +1,5 @@
 # Gera o instalador do app Windows (Electron + NSIS) a cada push na main e em tags v*.
-# O .exe fica nos artefatos da execução; em tags v* também vira uma Release.
+# O .exe fica nos artefatos da execução e na Release "latest" (e numa Release própria em tags v*).
 name: Instalador Windows
 
 on:
@@ -30,6 +30,15 @@ jobs:
           name: NinjaPunk-Setup
           path: release/*.exe
           if-no-files-found: error
+      # release "latest" sempre com o instalador mais novo da main
+      - if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: NinjaPunk (versão mais nova)
+          body: Instalador do Windows gerado a partir do último commit da main (${{ github.sha }}).
+          make_latest: true
+          files: release/*.exe
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
