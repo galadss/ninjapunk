@@ -1,0 +1,202 @@
+// Testes das regras do jogo (sem navegador): catálogo, perfil, atributos e stats.
+import assert from 'node:assert/strict';
+import { ACCESSORIES, ARMS, ARMS_L, ARMS_R, BODIES, CATALOG, HEADS, LEGS, LONGGUNS, MELEE, SIDEARMS } from '../src/game/catalog.js';
+const WEAPONS = MELEE;
+import { Fighter } from '../src/game/combat/fighter.js';
+import { SupplyDirector, applySupply } from '../src/game/supply.js';
+import { World } from '../src/world/terrain/world.js';
+import { CONFIG } from '../src/config.js';
+import { ATTR_BUDGET, computeStats, defaultProfile, pointsLeft, sanitizeProfile } from '../src/game/stats.js';
+
+let n = 0;
+const t = (name, fn) => {
+  fn();
+  n++;
+  console.log('ok', name);
+};
+
+t('10 peças por categoria, ids únicos', () => {
+  for (const [k, list] of Object.entries(CATALOG)) {
+    const n = 10;
+    assert.equal(list.length, n, k);
+    assert.equal(new Set(list.map((x) => x.id)).size, n, k);
+  }
+  for (const w of [...MELEE, ...SIDEARMS, ...LONGGUNS]) assert.ok(w.active && w.passive, w.id);
+  for (const g of [...SIDEARMS, ...LONGGUNS]) assert.ok(!!g.ammo !== !!g.energy, `${g.id}: munição ou energia`);
+  for (const g of [...SIDEARMS, ...LONGGUNS]) assert.ok(g.rate > 0 && g.heat > 0 && g.cool > 0 && g.speed >= 0, g.id);
+  for (const x of [...HEADS, ...ARMS, ...LEGS]) assert.ok(x.ability && x.ability.fx && x.ability.fx.type && x.ability.cd > 0, x.id);
+  assert.equal(BODIES.length, 3);
+  for (const a of ACCESSORIES) assert.ok(a.active || a.passive, a.id);
+});
+t('perfil padrão é válido e tem 15 pontos livres', () => {
+  const p = defaultProfile();
+  assert.deepEqual(sanitizeProfile(p), p);
+  assert.equal(pointsLeft(p.attrs), 15);
+});
+t('perfil adulterado é consertado', () => {
+  const bad = { name: '<script>alert(1)</script>Muito nome comprido aqui', look: { head: 'xx', primary: 'red' }, gear: { weapon: 'bazuca' }, attrs: { vit: 99, str: 99, agi: -4, end: 'x' } };
+  const p = sanitizeProfile(bad);
+  assert.ok(p.name.length <= 16 && !/[<>]/.test(p.name), p.name);
+  assert.equal(p.look.head, HEADS[0].id);
+  assert.equal(p.look.primary, defaultProfile().look.primary);
+  assert.equal(p.gear.melee, WEAPONS[0].id);
+  assert.equal(sanitizeProfile({ gear: { weapon: 'bo' } }).gear.melee, 'bo'); // perfil antigo
+  assert.ok(pointsLeft(p.attrs) >= 0);
+  for (const v of Object.values(p.attrs)) assert.ok(v >= 1 && v <= 15);
+  assert.equal(sanitizeProfile(null).name, 'Kage');
+});
+t('stats de todas as combinações de peças são finitos e coerentes', () => {
+  for (const h of HEADS) for (const ar of ARMS.slice(0, 10)) for (const w of WEAPONS) for (const a of ACCESSORIES) for (const bd of BODIES) {
+    const p = defaultProfile();
+    const i = ARMS.indexOf(ar) % 10;
+    Object.assign(p.look, { head: h.id, armL: ARMS_L[i].id, armR: ARMS_R[(i + 3) % 10].id, legs: LEGS[(i + 5) % 10].id, body: bd.id });
+    Object.assign(p.gear, { melee: w.id, accessory: a.id });
+    const s = computeStats(p);
+    for (const k of ['hp', 'damage', 'attackSpeed', 'moveSpeed', 'cooldown', 'reduction', 'crit']) assert.ok(Number.isFinite(s[k]) && s[k] > 0, `${k} ${w.id} ${a.id}`);
+    assert.ok(s.reduction < 0.6 && s.moveSpeed <= 1.2 && s.crit <= 0.6);
+  }
+});
+t('atributos mexem nos stats', () => {
+  const p = defaultProfile();
+  const base = computeStats(p);
+  p.attrs.vit = 15;
+  p.attrs.str = 1;
+  const s = computeStats(sanitizeProfile(p));
+  assert.ok(s.hp > base.hp && s.hit.light < base.hit.light);
+  assert.equal(ATTR_BUDGET, 45);
+});
+t('itens aplicam modificadores e passivas', () => {
+  const p = defaultProfile();
+  p.gear.accessory = 'boots';
+  p.gear.melee = 'nodachi';
+  const s = computeStats(p);
+  assert.equal(s.fx.wall, 1.3);
+  assert.equal(s.bonus.str, 3);
+  assert.equal(s.bonus.agi, 1 + 1 - 1); // pernas dash +1, solas +1, nodachi -1
+  const heavy = computeStats(sanitizeProfile({ ...p, v: 2, look: { ...p.look, body: 'heavy' } }));
+  const light = computeStats(sanitizeProfile({ ...p, v: 2, look: { ...p.look, body: 'light' } }));
+  assert.ok(heavy.hp > s.hp && s.hp > light.hp, 'vida por corpo');
+  assert.ok(light.moveSpeed > s.moveSpeed && s.moveSpeed > heavy.moveSpeed, 'velocidade por corpo');
+  assert.equal(s.abilities[1].name, 'Varredura');
+});
+
+const FX_TYPES = new Set(['scan', 'nova', 'barrier', 'stealth', 'buff', 'heal', 'decoy', 'shot', 'stream', 'turret', 'shieldUp', 'grab', 'mine', 'zip', 'smoke', 'reflect', 'drone', 'dash', 'blink', 'leap', 'zone']);
+t('toda habilidade ativa tem efeito que o combate entende', () => {
+  for (const x of [...HEADS, ...ARMS, ...LEGS]) assert.ok(FX_TYPES.has(x.ability.fx.type), x.id);
+  for (const w of [...MELEE, ...SIDEARMS, ...LONGGUNS, ...ACCESSORIES]) if (w.active) assert.ok(w.active.fx && FX_TYPES.has(w.active.fx.type), `${w.id} sem fx`);
+});
+const fighter = (patch = {}) => {
+  const p = defaultProfile();
+  Object.assign(p.gear, patch);
+  const f = new Fighter('t', 'Teste');
+  f.setStats(computeStats(p));
+  return f;
+};
+t('escudo: parry de graça, bloqueio gasta, quebra deixa passar metade', () => {
+  const f = fighter();
+  f.raiseShield(true);
+  let r = f.takeHit({ dmg: 30, kind: 'melee' });
+  assert.ok(r.parried && f.shield === 1 && f.hp === f.maxHp, 'parry');
+  f.update(0.3);
+  const s0 = f.shield;
+  r = f.takeHit({ dmg: 30, kind: 'melee' });
+  assert.ok(r.blocked && !r.parried && f.shield < s0 && f.hp === f.maxHp, 'bloqueio');
+  f.shield = 0.05;
+  r = f.takeHit({ dmg: 40, kind: 'melee' });
+  assert.ok(r.broke && f.hp < f.maxHp && !f.shieldUp && f.shieldLock > 0, 'quebra');
+  f.raiseShield(true);
+  assert.ok(!f.shieldUp, 'não levanta quebrado');
+});
+t('escudo recarrega mais rápido fora de combate', () => {
+  const a = fighter();
+  const b = fighter();
+  a.shield = b.shield = 0.2;
+  b.combatT = 0;
+  for (let i = 0; i < 10; i++) { a.update(0.1); b.update(0.1); b.combatT = 0; }
+  assert.ok(a.shield > b.shield && b.shield > 0.2);
+});
+t('munição física: esvaziar recarrega sozinho; escopeta carrega cartucho a cartucho', () => {
+  const f = fighter({ sidearm: 'revolver', longgun: 'shotgun' });
+  f.switchTo('sidearm');
+  f.update(0.3);
+  for (let i = 0; i < 6; i++) {
+    assert.ok(f.canFire(), `tiro ${i}`);
+    f.consumeShot();
+    f.update(1);
+  }
+  const g = f.guns.sidearm;
+  assert.ok(f.reload || g.mag === 6, 'recarga automática');
+  for (let i = 0; i < 30; i++) f.update(0.1);
+  assert.equal(g.mag, 6);
+  assert.equal(g.reserve, 30);
+  f.switchTo('longgun');
+  f.update(0.3);
+  f.consumeShot();
+  f.update(1);
+  assert.ok(f.startReload(), 'segurar G recarrega');
+  f.update(0.45);
+  assert.equal(f.guns.longgun.mag, 8);
+});
+t('energia: superaquece, ventila e volta', () => {
+  const f = fighter({ longgun: 'plasma' });
+  f.switchTo('longgun');
+  f.update(0.3);
+  let shots = 0;
+  while (!f.gun().overheated && shots < 60) {
+    if (f.canFire()) { f.consumeShot(); shots++; }
+    f.update(0.05);
+  }
+  assert.ok(f.gun().overheated && !f.canFire(), 'superaquecida');
+  for (let i = 0; i < 25; i++) f.update(0.1);
+  assert.ok(!f.gun().overheated && f.gun().heat === 0, 'ventilou');
+});
+t('estados: veneno acumula, morte por dano contínuo', () => {
+  const f = fighter();
+  for (let i = 0; i < 5; i++) f.applyStatus({ poison: 1 });
+  assert.equal(f.st.poisonStacks, 5);
+  f.hp = 3;
+  f.update(1);
+  assert.ok(f.dead);
+  f.respawn();
+  assert.ok(!f.dead && f.hp === f.maxHp && f.invulnT > 0);
+});
+
+t('caixas de suprimento: nas calçadas, pegar, reaparecer, lançamento aéreo', () => {
+  const world = new World(1234);
+  const sd = new SupplyDirector(world, 1234, { scale: CONFIG.worldScale ?? 1 });
+  const me = { x: 0, z: 0 };
+  const ev = sd.update(0.1, [me]);
+  const boxes = [...sd.boxes.values()];
+  assert.ok(boxes.length >= 5, `poucas caixas: ${boxes.length}`);
+  for (const b of boxes) {
+    const s = world.sample(b.x, b.z);
+    assert.ok(s.road.d <= s.road.hw - 0.8 && s.road.d >= s.road.hw - 4.5, `caixa fora da calçada ${b.id}`);
+  }
+  assert.ok(ev.every((e) => e.type === 'spawn'));
+  // determinístico: outra instância com a mesma seed põe as mesmas caixas
+  const sd2 = new SupplyDirector(world, 1234, { scale: CONFIG.worldScale ?? 1 });
+  sd2.update(0.1, [me]);
+  assert.deepEqual([...sd2.boxes.keys()].sort(), [...sd.boxes.keys()].sort());
+  const b = boxes[0];
+  const got = sd.tryPick('me', b.x + 0.5, b.z);
+  assert.equal(got?.id, b.id);
+  assert.ok(sd.flush().some((e) => e.type === 'pick'));
+  sd.update(10, [me]);
+  assert.ok(!sd.boxes.has(b.id), 'não volta na hora');
+  sd.update(40, [me]);
+  assert.ok(sd.boxes.has(b.id), 'volta depois de 45 s');
+  for (let i = 0; i < 100; i++) sd.update(1, [me]);
+  assert.ok([...sd.boxes.values()].some((x) => x.kind === 'drop') || sd.dropSeq > 0, 'lançamento aéreo');
+  const f = fighter({ sidearm: 'revolver' });
+  f.guns.sidearm.reserve = 0;
+  f.shield = 0.1;
+  applySupply(f, 'ammo');
+  assert.ok(f.guns.sidearm.reserve > 0);
+  applySupply(f, 'shield');
+  assert.ok(f.shield === 1 && f.absorb > 0);
+  f.hp = 10;
+  applySupply(f, 'heal');
+  f.update(3.1);
+  assert.ok(f.hp > 10 + f.maxHp * 0.3);
+});
+console.log(`${n} testes ok`);

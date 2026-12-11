@@ -1,0 +1,34 @@
+{
+  "name": "ninjapunk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cidade cyberpunk infinita gerada proceduralmente com Three.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "node scripts/check-console.mjs",
+    "check:seed": "node scripts/check-determinism.mjs",
+    "check:physics": "node scripts/check-physics.mjs",
+    "check:scale": "node scripts/check-scale.mjs",
+    "poses": "node scripts/poses.mjs",
+    "check:anim": "node scripts/check-anim.mjs",
+    "ciclos": "node scripts/stick.mjs",
+    "check:game": "node scripts/check-game.mjs",
+    "check:combat": "node scripts/check-combat.mjs",
+    "server": "node server/node.js",
+    "check:net": "node scripts/check-net.mjs",
+    "check:mp": "node scripts/check-mp.mjs",
+    "check:menus": "node scripts/check-menus.mjs",
+    "menus": "node scripts/menu-shots.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^26.1.0",
+    "vite": "^8.4.2"
+  }
+}

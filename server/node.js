@@ -1,0 +1,58 @@
+// Servidor multiplayer local: `npm run server` (porta 8787, ou PORT=...).
+// - WebSocket em /ws (salas, estados a 20 Hz, placar, caixas de suprimento);
+// - se existir dist/ (npm run build), também serve o jogo, então os amigos na mesma rede abrem
+//   http://SEU-IP:8787/?mp e já entram na partida rápida.
+// Em desenvolvimento (npm run dev) o jogo procura o servidor em ws://<host>:8787/ws.
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { GameServer } from './room.js';
+import { DEFAULT_PORT } from '../src/net/protocol.js';
+
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)), 'dist');
+const port = Number(process.env.PORT) || DEFAULT_PORT;
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.ico': 'image/x-icon' };
+
+export function startServer({ port: p = port, quiet = false } = {}) {
+  const game = new GameServer({ log: quiet ? () => {} : (s) => console.log(`[ninjapunk] ${s}`) }).start();
+  const http = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+      res.end(JSON.stringify({ ok: true, rooms: game.rooms.size, players: game.clients.size }));
+      return;
+    }
+    let file = normalize(join(root, decodeURIComponent(url.pathname)));
+    if (!file.startsWith(root)) return res.writeHead(403).end();
+    try {
+      if ((await stat(file)).isDirectory()) file = join(file, 'index.html');
+      const body = await readFile(file);
+      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+      res.end(body);
+    } catch {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('ninjapunk: servidor multiplayer no ar. Rode "npm run build" para servir o jogo aqui também.');
+    }
+  });
+  const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 64 * 1024 });
+  wss.on('connection', (ws) => {
+    const conn = {
+      send: (o) => ws.readyState === 1 && ws.send(JSON.stringify(o)),
+      close: () => ws.close(),
+    };
+    const h = game.connect(conn);
+    ws.on('message', (data) => h.message(data.toString()));
+    ws.on('close', () => h.close());
+    ws.on('error', () => {});
+  });
+  return new Promise((ok) =>
+    http.listen(p, () => {
+      if (!quiet) console.log(`[ninjapunk] servidor multiplayer em http://localhost:${p}  (WebSocket ws://localhost:${p}/ws)`);
+      ok({ game, http, wss, close: () => new Promise((r) => { game.stop(); wss.close(); http.close(() => r()); }) });
+    }),
+  );
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) startServer();

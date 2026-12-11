@@ -1,0 +1,13 @@
+import puppeteer from 'puppeteer-core';
+const [q, out, w = 1600, h = 900] = process.argv.slice(2);
+const b = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-proxy-server'], defaultViewport: { width: +w, height: +h } });
+const pg = await b.newPage();
+const errs = [];
+pg.on('console', (m) => { if (['error', 'warning'].includes(m.type()) && !m.text().includes('GPU stall')) errs.push(m.text()); });
+pg.on('pageerror', (e) => errs.push(String(e)));
+await pg.goto(`http://localhost:5173/scripts/vitrine/index.html?${q}`);
+await pg.waitForFunction('window.__done', { timeout: 120000 }).catch(() => {});
+await new Promise((r) => setTimeout(r, 500));
+await pg.screenshot({ path: out });
+console.log(errs.join('\n') || 'ok');
+await b.close();

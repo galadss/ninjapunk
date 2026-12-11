@@ -1,0 +1,596 @@
+import { Color, Timer } from 'three';
+import { CONFIG } from './config.js';
+import { createRenderer } from './core/renderer.js';
+import { hashString } from './core/prng.js';
+import { createPostProcessing } from './effects/postprocessing.js';
+import { createRain } from './effects/rain.js';
+import { Input } from './player/input.js';
+import { Physics } from './player/physics.js';
+import { Player } from './player/player.js';
+import { ThirdPersonCamera } from './player/thirdPersonCamera.js';
+import { Hud } from './ui/hud.js';
+import { ChunkManager } from './world/chunkManager.js';
+import { createBuildings } from './world/render/buildings.js';
+import { createNeonSigns } from './world/render/neonSigns.js';
+import { createReflection } from './world/render/reflection.js';
+import { createCylinders, createStructures } from './world/render/structures.js';
+import { createTerrainPool } from './world/render/terrainPool.js';
+import { createWater } from './world/render/water.js';
+import { World } from './world/terrain/world.js';
+import { ProfileStore } from './game/profile.js';
+import { computeStats, movementMods } from './game/stats.js';
+import { animateAppearance, applyAppearance } from './player/appearance.js';
+import { Lobby } from './ui/lobby.js';
+import { Shell } from './ui/menu/shell.js';
+import { settings } from './ui/menu/settings.js';
+import { GamepadInput } from './player/gamepad.js';
+import { CombatSystem } from './game/combat/combat.js';
+import { Bot } from './game/combat/bots.js';
+import { COLORS } from './game/combat/fx.js';
+import { CombatHud } from './ui/combatHud.js';
+import { Vector3 } from 'three';
+import { SupplyDirector, applySupply } from './game/supply.js';
+import { SupplyView } from './game/supplyView.js';
+import { Hunt, NavClient } from './game/hunt/hunt.js';
+import { Minimap } from './ui/minimap.js';
+import { NetClient, serverUrl } from './net/netClient.js';
+import { NetGame } from './net/netGame.js';
+import { worldGen } from './net/protocol.js';
+
+// ---------- Seed determinística ----------
+const params = new URLSearchParams(location.search);
+const seedParam = params.get('seed') ?? 'ninjapunk';
+// ?mp = partida rápida online · ?room=CÓDIGO (&pw=senha) entra numa sala · ?server=host:porta
+const onlineAtStart = params.has('mp') || params.has('room');
+const seed = /^\d+$/.test(seedParam) ? Number(seedParam) >>> 0 : hashString(seedParam);
+const world = new World(seed); // mesmas camadas do worker, usadas pela física e pelo HUD
+
+// ---------- Núcleo ----------
+const { renderer, scene, camera } = createRenderer(document.getElementById('app'));
+
+// ---------- Mundo (pools reciclados por slot de chunk) ----------
+const slotCount = (2 * CONFIG.viewRadius + 1) ** 2;
+const reflection = createReflection(renderer, camera);
+const terrain = createTerrainPool(slotCount, reflection);
+const buildings = createBuildings(slotCount, CONFIG.perSlot.buildings);
+const structures = createStructures(slotCount, CONFIG.perSlot.structures);
+const cylinders = createCylinders(slotCount, CONFIG.perSlot.cylinders);
+const neons = createNeonSigns(slotCount, CONFIG.perSlot.neons);
+const water = createWater(reflection);
+const rain = createRain(CONFIG.fogDensity);
+scene.add(reflection.mesh, terrain.mesh, buildings.mesh, structures.mesh, cylinders.mesh, neons.mesh, water.mesh, rain.mesh);
+
+const chunks = new ChunkManager({
+  seed,
+  systems: [
+    { key: 'terrain', system: terrain },
+    { key: 'buildings', system: buildings },
+    { key: 'structures', system: structures },
+    { key: 'cylinders', system: cylinders },
+    { key: 'neons', system: neons },
+  ],
+});
+const physics = new Physics(world, chunks);
+
+// ---------- Jogador ----------
+const player = new Player();
+scene.add(player.group);
+scene.add(player.fx);
+const spawn = findSpawn(world);
+player.position.set(spawn.x, spawn.y, spawn.z);
+const input = new Input(renderer.domElement);
+const gamepad = new GamepadInput(input);
+const camCtrl = new ThirdPersonCamera(camera);
+const post = createPostProcessing(renderer, scene, camera);
+const hud = new Hud();
+input.onToggleHud = () => hud.toggle();
+
+// ---------- Personagens e menus ----------
+// a cidade gera atrás dos menus (vira o fundo e já carrega os chunks); ?play pula os menus
+const store = new ProfileStore();
+let profile = store.activeProfile();
+let stats = null;
+function applyProfile(p) {
+  profile = p;
+  applyAppearance(player.rig, profile, player.animator);
+  stats = computeStats(profile);
+  player.setMods(movementMods(stats));
+  player.profile = profile;
+  player.stats = stats;
+  if (combat) {
+    combat.setStats(combat.local, stats);
+    combat.local.fighter.name = profile.name;
+  }
+  net?.client.send({ t: 'profile', profile });
+}
+let net = null;
+let combat = null;
+applyProfile(profile);
+
+// ---------- Combate ----------
+const combatHud = new CombatHud(camera);
+combat = new CombatSystem({ scene, camera, physics, world, camCtrl, input, gamepad, hud: combatHud, findSpawn: findSpawnNear });
+const me = combat.addActor(player, stats, { local: true, id: 'me', name: profile.name, team: 'player', color: COLORS.player });
+const bots = [];
+let botCount = onlineAtStart ? 0 : Math.min(8, Math.max(0, Number(params.get('bots') ?? 3)));
+let botsSpawned = false;
+let botSeq = 0;
+function spawnBot() {
+  if (bots.length >= 8) return;
+  const pos = findSpawnNear(player.position, 18, 35);
+  bots.push(new Bot(combat, scene, ++botSeq, pos, 0.5));
+}
+const lockVec = new Vector3();
+
+// ---------- Caixas de suprimento ----------
+// pontos nas calçadas (relativos ao traçado das ruas e à escala), lançamentos aéreos e espólio de
+// quem cai. Aqui o "servidor" é local; no multiplayer o diretor roda no servidor.
+const supply = new SupplyDirector(world, seed, { scale: CONFIG.worldScale ?? 1 });
+const supplyView = new SupplyView(scene, camera, (x, z) => physics.terrain(x, z));
+combat.onKill = (src, tgt) => {
+  if (!tgt.local) supply.dropLoot(tgt.pos.x, tgt.pos.z);
+};
+// ---------- Minimapa e hunt ----------
+const nav = new NavClient(seed);
+const hunt = new Hunt({ scene, nav, physics, hud: combatHud });
+const minimap = new Minimap({ nav, camCtrl, input });
+minimap.onHunt = (a) => hunt.setTarget(a);
+
+// ---------- Multiplayer ----------
+// conecta e entra na sala (rápida, por código ou criando uma). Enquanto conecta, o modo solo fica
+// como estava; quando a sala confirma a entrada, saem os bots e o diretor de caixas local (no
+// online quem decide é o servidor). cb = { status(txt), joined(), fail(msg) } vem do menu.
+let netJoined = false;
+let netTimer = null;
+function startOnline({ quick = false, code = null, password = null, create = null } = {}, cb = {}) {
+  if (net) return net;
+  netJoined = false;
+  const client = new NetClient(serverUrl(params), () => ({ name: profile.name, profile, gen: worldGen(CONFIG) }));
+  net = new NetGame({
+    client, combat, scene, physics, me, supplyView, hud: combatHud, gamepad, seedParam,
+    onWorldMismatch(room) {
+      // a sala usa outra cidade: recarrega com a semente e a escala dela e volta para a mesma vaga
+      const u = new URL(location.href);
+      u.searchParams.set('seed', room.seed);
+      u.searchParams.set('scale', room.scale);
+      u.searchParams.set('street', room.street);
+      u.searchParams.set('gap', room.gap);
+      u.searchParams.set('room', room.code);
+      if (password) u.searchParams.set('pw', password);
+      u.searchParams.set('play', '');
+      u.searchParams.delete('mp');
+      u.searchParams.delete('menu');
+      location.replace(u);
+    },
+  });
+  const STATUS = { conectando: 'conectando ao servidor…', online: 'conectado · entrando na sala…', reconectando: 'tentando de novo…', erro: 'erro de conexão' };
+  client.on('status', (m) => !netJoined && cb.status?.(STATUS[m.status] ?? m.status));
+  client.on('error', (m) => {
+    if (netJoined) return;
+    failOnline(m.msg ?? m.code, cb);
+  });
+  client.on('joined', () => {
+    if (!net?.room || netJoined) return; // cidade diferente: a página recarrega
+    netJoined = true;
+    clearTimeout(netTimer);
+    while (bots.length) bots.pop().dispose();
+    botCount = 0;
+    supplyView.apply([...supply.boxes.values()].map((box) => ({ type: 'despawn', box })));
+    supply.boxes.clear();
+    cb.joined?.();
+    enterGame();
+  });
+  netTimer = setTimeout(() => !netJoined && failOnline('O servidor não respondeu. Ele está ligado? No PC: servidor.bat (ou npm run server).', cb), 9000);
+  if (create) net.create({ ...create, seed: seedParam });
+  else if (code) net.joinCode(code, password);
+  else net.joinQuick();
+  client.connect();
+  window.__ninjapunk.net = net;
+  return net;
+}
+
+function cancelOnline() {
+  clearTimeout(netTimer);
+  if (!net || netJoined) return;
+  net.dispose();
+  net = null;
+  window.__ninjapunk.net = null;
+}
+
+function failOnline(msg, cb) {
+  cancelOnline();
+  if (cb.fail) cb.fail(msg);
+  else {
+    inGame = false;
+    input.enabled = false;
+    shell.show('mp', { reset: true });
+    shell.alert('Não deu para entrar', msg);
+  }
+}
+
+// lista as salas públicas com uma conexão rápida, separada da partida
+function listRooms() {
+  return new Promise((resolve, reject) => {
+    const c = new NetClient(serverUrl(params), () => ({ name: profile.name, profile, gen: worldGen(CONFIG) }));
+    const done = (fn, v) => {
+      clearTimeout(t);
+      c.close();
+      fn(v);
+    };
+    const t = setTimeout(() => done(reject, new Error('O servidor não respondeu.')), 5000);
+    c.on('welcome', () => c.send({ t: 'list' }));
+    c.on('rooms', (m) => done(resolve, m.rooms ?? []));
+    c.connect();
+  });
+}
+
+function updateSupply(dt) {
+  if (net) return; // online: caixas vêm do servidor (NetGame)
+  supplyView.apply(supply.update(dt, [player.position]));
+  for (const a of combat.actors) {
+    if (a.fighter.dead) continue;
+    const p = a.pos;
+    const box = supply.tryPick(a.fighter.id, p.x, p.z, Math.abs(p.y - physics.terrain(p.x, p.z)) < 2.5);
+    if (!box) continue;
+    const got = applySupply(a.fighter, box.kind);
+    if (a.local) {
+      combatHud.toast(`+ ${got.join(' · ')}`);
+      gamepad.vibrate(0.3, 60);
+    }
+  }
+  supplyView.apply(supply.flush());
+}
+
+// ---------- Fluxo: menus, partida, pausa ----------
+let inGame = params.has('play');
+let paused = false;
+input.enabled = inGame;
+const SESSION_KEY = 'ninjapunk.session.v1';
+function session() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY));
+    return s && Array.isArray(s.pos) && s.seed != null ? s : null;
+  } catch {
+    return null;
+  }
+}
+function saveSession() {
+  if (net || !started || !inGame) return;
+  const p = player.position;
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ seed: seedParam, pos: [p.x, p.y + 0.5, p.z], bots: bots.length, t: Date.now(), char: profile.name }));
+  } catch {
+    /* sem storage */
+  }
+}
+let contPending = params.has('cont');
+
+function lockPointer() {
+  renderer.domElement.requestPointerLock?.()?.catch?.(() => {});
+}
+function enterGame() {
+  shell.hide();
+  document.activeElement?.blur?.(); // o foco não pode ficar num campo do menu (as teclas do jogo o ignoram)
+  inGame = true;
+  paused = false;
+  input.enabled = true;
+  input.keys.clear();
+  lockPointer();
+}
+function pause() {
+  if (!inGame || paused) return;
+  paused = true;
+  input.enabled = false;
+  input.keys.clear();
+  document.exitPointerLock?.();
+  saveSession();
+  shell.show('pause', { reset: true });
+}
+function reloadWith(set, drop = []) {
+  const u = new URL(location.href);
+  for (const k of ['mp', 'room', 'pw', 'play', 'menu', 'cont', 'bots', ...drop]) u.searchParams.delete(k);
+  for (const [k, v] of Object.entries(set)) u.searchParams.set(k, v);
+  location.replace(u);
+}
+function setBots(n) {
+  while (bots.length) bots.pop().dispose();
+  botCount = n;
+  botsSpawned = false;
+}
+function respawnAt(pos) {
+  player.position.set(pos.x, pos.y, pos.z);
+  player.velocity.set(0, 0, 0);
+}
+
+const shell = new Shell({
+  store,
+  settings,
+  createEditor: (cb) => new Lobby(store.activeProfile(), { ...cb, settings }),
+  game: {
+    get inGame() {
+      return inGame;
+    },
+    get online() {
+      return !!net;
+    },
+    seedParam,
+    session,
+    listRooms,
+    startOnline,
+    cancelOnline,
+    setHero: (p) => applyProfile(p),
+    startSolo({ seed, bots: n = 0, cont = false }) {
+      const s = cont ? session() : null;
+      const target = cont ? s?.seed : seed;
+      if (cont && !s) return;
+      const count = cont ? (s.bots ?? 0) : n;
+      // outra cidade (ou saindo do online): recarrega a página já dentro do jogo
+      if (String(target) !== String(seedParam) || net) return reloadWith({ seed: target, play: '', bots: count, ...(cont ? { cont: '' } : {}) });
+      applyProfile(store.activeProfile());
+      setBots(count);
+      if (cont) respawnAt({ x: s.pos[0], y: s.pos[1], z: s.pos[2] });
+      else respawnAt(findSpawn(world));
+      enterGame();
+    },
+    resume() {
+      paused = false;
+      enterGame();
+    },
+    leaveToMenu() {
+      if (net) return reloadWith({ menu: 'main' });
+      saveSession();
+      inGame = false;
+      paused = false;
+      input.enabled = false;
+      input.keys.clear();
+      document.exitPointerLock?.();
+      shell.show('main', { reset: true });
+    },
+  },
+});
+if (!inGame) {
+  const m = params.get('menu');
+  shell.show(m && ['main', 'mp', 'sp', 'chars', 'options'].includes(m) ? m : 'title', { reset: true });
+  if (m && m !== 'main') shell.stack = ['main'];
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement) return;
+  if (e.code === 'KeyV' && inGame && !paused && !e.repeat) camCtrl.toggleShoulder();
+  // P (ou Esc sem o mouse travado; no controle, segurar Menu) abre a pausa
+  if ((e.code === 'KeyP' || (e.code === 'Escape' && !document.pointerLockElement)) && inGame && !paused && !e.repeat && !minimap.open) {
+    e.preventDefault();
+    pause();
+  }
+  // B: mais um bot de treino · N: remove todos
+  if (e.code === 'KeyB' && inGame && !paused && !e.repeat && !net) spawnBot();
+  if (e.code === 'KeyN' && inGame && !paused && !e.repeat) while (bots.length) bots.pop().dispose();
+});
+// soltar o mouse (Esc do navegador, Alt+Tab) no meio da partida abre a pausa
+let lockedOnce = false;
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement) {
+    lockedOnce = true;
+    return;
+  }
+  if (lockedOnce && inGame && !paused && !minimap.open) pause();
+});
+window.addEventListener('pagehide', saveSession);
+setInterval(saveSession, 5000);
+
+// ---------- Opções aplicadas ao jogo ----------
+const BASE_FOV = CONFIG.camera.fov;
+const BASE_EXPOSURE = renderer.toneMappingExposure; // a iluminação define a base; o brilho multiplica
+const vibrate = gamepad.vibrate.bind(gamepad);
+gamepad.vibrate = (...a) => settings.get('input.vibration') && vibrate(...a);
+let basePixelRatio = renderer.getPixelRatio();
+function applyPixelRatio() {
+  basePixelRatio = Math.min(window.devicePixelRatio, settings.get('gfx.maxDpr')) * (settings.get('gfx.renderScale') / 100);
+  renderer.setPixelRatio(basePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  post.resize(window.innerWidth, window.innerHeight);
+  reflection.resize();
+}
+function applySetting(k) {
+  const v = settings.get(k);
+  if (k === 'gfx.renderScale' || k === 'gfx.maxDpr') applyPixelRatio();
+  else if (k === 'gfx.bloom') post.bloom.enabled = v;
+  else if (k === 'gfx.rain') rain.mesh.visible = v;
+  else if (k === 'display.fov') CONFIG.camera.fov = BASE_FOV + v;
+  else if (k === 'display.brightness') renderer.toneMappingExposure = BASE_EXPOSURE * (v / 100);
+  else if (k === 'display.hudScale') document.documentElement.style.setProperty('--hud-scale', v / 100);
+  else if (k === 'display.showFps') document.getElementById('stats').style.display = v ? '' : 'none';
+  else if (k === 'display.showHelp') document.querySelector('#hud .help').style.display = v ? '' : 'none';
+  else if (k === 'input.padSens') gamepad.lookSens = 3.2 * (v / 100);
+}
+for (const k of ['gfx.bloom', 'gfx.rain', 'display.fov', 'display.brightness', 'display.hudScale', 'display.showFps', 'display.showHelp', 'input.padSens']) applySetting(k);
+if (settings.get('gfx.renderScale') !== 100 || settings.get('gfx.maxDpr') !== CONFIG.maxPixelRatio) applyPixelRatio();
+settings.onChange(applySetting);
+
+window.addEventListener('resize', () => {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  post.resize(w, h);
+  reflection.resize();
+});
+
+window.__ninjapunk = { net: null, CONFIG, seed, world, chunks, player, renderer, camera, camCtrl, physics, hud, shell, store, settings, combat, bots, spawnBot, input, supply, hunt, minimap, nav, get profile() { return profile; }, get stats() { return stats; } };
+
+const timer = new Timer();
+timer.connect(document);
+const camColliders = [];
+const baseFog = new Color(CONFIG.fogColor);
+const targetFog = new Color();
+const tint = new Color();
+const loading = document.getElementById('loading');
+let started = false;
+
+function frame(ts) {
+  requestAnimationFrame(frame);
+  timer.update(ts);
+  const dt = Math.min(timer.getDelta(), 0.05);
+  const t = timer.getElapsed();
+  const p = player.position;
+
+  chunks.update(p.x, p.z);
+  if (!started) {
+    // espera os 9 chunks em volta do jogador antes de liberar a física
+    let ok = true;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) ok &&= chunks.isLoaded(p.x + dx * CONFIG.chunkSize, p.z + dz * CONFIG.chunkSize);
+    if (ok) {
+      started = true;
+      loading.classList.add('done');
+    }
+  }
+
+  gamepad.poll(dt);
+  if (shell.open) shell.poll(dt);
+  const mouse = input.consumeMouse();
+  const playing = inGame && !paused;
+  // a roda troca de arma; Alt + roda aproxima/afasta a câmera
+  if (playing) {
+    const sens = input.device === 'kbm' ? settings.get('input.mouseSens') / 100 : 1;
+    const inv = settings.get('input.invertY') ? -1 : 1;
+    camCtrl.applyInput({ dx: mouse.dx * sens, dy: mouse.dy * sens * inv, wheel: input.down('AltLeft', 'AltRight') ? mouse.wheel : 0 });
+  } else if (!inGame) camCtrl.yaw += dt * 0.12; // menus: câmera gira devagar em volta do personagem
+  menuFraming(dt);
+  combatHud.show(inGame && started);
+  minimap.show(inGame && started);
+  net?.show(inGame && started);
+  // pausa no solo congela a simulação; no online a partida segue (sem comandos)
+  if (started && inGame && (!paused || net)) {
+    if (contPending) {
+      contPending = false;
+      const s = session();
+      if (s && String(s.seed) === String(seedParam)) respawnAt({ x: s.pos[0], y: s.pos[1], z: s.pos[2] });
+    }
+    if (!botsSpawned) {
+      botsSpawned = true;
+      for (let i = 0; i < botCount; i++) spawnBot();
+    }
+    // o mapa grande lê as teclas dele antes do jogador (direcional e pular escolhem o alvo)
+    minimap.update(dt, { me, actors: combat.actors, hunt, drops: [...(net ? net.boxes : supply.boxes).values()], device: input.device });
+    if (input.takePress('KeyJ')) hunt.setTarget(me.lock ?? combat.aimTarget ?? hunt.target);
+    physics.gather(p.x, p.z, 4);
+    player.update(dt, me.gate, camCtrl, physics);
+    for (const b of bots) {
+      b.think(dt);
+      b.update(dt, physics);
+    }
+    const intent = combat.localIntent(dt, input.down('AltLeft', 'AltRight') ? 0 : mouse.wheel);
+    if (net) {
+      net.recordIntent(intent);
+      net.update(dt, camCtrl, physics.terrain(p.x, p.z));
+    }
+    combat.update(dt, intent);
+    camCtrl.lockTarget = me.lock ? me.lock.chest(lockVec) : null;
+    const fight = me.fighter.inCombat || me.fighter.slot !== 'melee' ? 1 : 0;
+    camCtrl.combat += (fight - camCtrl.combat) * (1 - Math.exp(-dt * 3));
+    camCtrl.zoom = me.railCharge;
+    updateSupply(dt);
+    hunt.update(dt, me);
+    combatHud.update(dt, combat, input.device);
+  }
+  physics.gather(p.x, p.z, camCtrl.distance + 2, camColliders);
+  camCtrl.update(dt, p, physics, camColliders, player);
+  document.body.classList.toggle('in-menu', !inGame);
+  if (!inGame) {
+    // menus: órbita lenta em volta do personagem ativo (o herói do menu)
+    const yaw = camCtrl.yaw;
+    player.group.position.copy(p); // sem o animador rodando, o modelo fica onde o jogador está
+    camera.position.set(p.x + Math.sin(yaw) * 4.4, p.y + 1.5, p.z + Math.cos(yaw) * 4.4);
+    camera.lookAt(p.x, p.y + 1.05, p.z);
+  }
+
+  // região atual: nome da cidade ao cruzar fronteira + neblina tingida pela paleta
+  const region = world.atlas.sample(p.x, p.z);
+  if (started) hud.showRegion(region.city, region);
+  targetFog.copy(baseFog).add(tint.setRGB(...region.city.fogTint));
+  scene.fog.color.lerp(targetFog, Math.min(1, dt * 0.8));
+  scene.background.copy(scene.fog.color);
+
+  reflection.update(p.x, physics.terrain(p.x, p.z), p.z, dt);
+  water.update(p.x, p.z, t);
+  rain.update(t, camera.position);
+  terrain.update(t);
+  supplyView.update(dt, camera.position, inGame && started);
+  animateAppearance(player.rig, t);
+  for (const b of bots) animateAppearance(b.player.rig, t);
+  net?.animate(t);
+  buildings.update(t);
+  neons.update(t);
+
+  renderer.info.reset();
+  post.render(dt);
+  hud.update({ seed: seedParam, chunks, renderer, player, city: region.city });
+  adaptResolution();
+  input.endFrame();
+}
+requestAnimationFrame(frame);
+if (onlineAtStart) startOnline({ code: params.get('room'), password: params.get('pw') });
+
+// menus: empurra o personagem para a direita da tela (o painel fica à esquerda)
+let viewShift = 0;
+function menuFraming(dt) {
+  const want = shell.open && !inGame && shell.screen !== 'title' && shell.screen !== 'editor' ? 0.17 : 0;
+  viewShift += (want - viewShift) * (1 - Math.exp(-dt * 3));
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  if (Math.abs(viewShift) < 0.001) {
+    if (camera.view?.enabled) camera.clearViewOffset();
+    return;
+  }
+  camera.setViewOffset(w, h, -viewShift * w, 0, w, h);
+}
+
+// ponto aleatório numa rua entre rMin e rMax de center (renascer, bots)
+function findSpawnNear(center, rMin, rMax) {
+  for (let i = 0; i < 80; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = rMin + Math.random() * (rMax - rMin);
+    const x = center.x + Math.cos(a) * r;
+    const z = center.z + Math.sin(a) * r;
+    const s = world.sample(x, z);
+    if (s.road.d < s.road.hw - 1 && s.canal < 0.05 && s.energy < 0.05) return new Vector3(x, physics.floorAt(x, z, s.h + 0.5).y, z);
+  }
+  return new Vector3(center.x, center.y + 0.5, center.z);
+}
+
+// Ponto inicial: numa rua, longe de canais e fronteiras
+function findSpawn(w) {
+  const S = CONFIG.worldScale;
+  for (let r = 0; r < 600 * S; r += 4 * S) {
+    const steps = Math.max(1, Math.floor(r / 2));
+    for (let k = 0; k < steps; k++) {
+      const a = (k / steps) * Math.PI * 2;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      const s = w.sample(x, z);
+      if (s.road.d < s.road.hw - 1 && s.canal < 0.05 && s.energy < 0.05 && s.atlas.borderDist > 40 * S) return { x, y: s.h, z };
+    }
+  }
+  return { x: 0, y: w.getGroundHeight(0, 0), z: 0 };
+}
+
+// Resolução dinâmica: se o FPS ficar abaixo de ~50 por alguns segundos, reduz o pixel ratio.
+let lowSince = null;
+function adaptResolution() {
+  const now = performance.now();
+  if (hud.fps >= 50 || !started || !settings.get('gfx.dynamicRes')) {
+    lowSince = null;
+    return;
+  }
+  lowSince ??= now;
+  const pr = renderer.getPixelRatio();
+  const floor = Math.min(0.75, basePixelRatio);
+  if (now - lowSince > 2500 && pr > floor + 0.01) {
+    renderer.setPixelRatio(Math.max(floor, pr - 0.25));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    post.resize(window.innerWidth, window.innerHeight);
+    reflection.resize();
+    lowSince = now;
+  }
+}

@@ -1,0 +1,5 @@
+import p from 'puppeteer-core';
+const b=await p.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader','--no-proxy-server']});const pg=await b.newPage();
+const errs=[];pg.on('pageerror',e=>errs.push(String(e)));
+await pg.goto('http://localhost:5173/scripts/vitrine/index.html?v=single&i=1');await pg.waitForFunction('window.__done');
+const r=await pg.evaluate(async()=>{const {Rig}=await import('/src/player/rig.js');const {applyAppearance}=await import('/src/player/appearance.js');const {defaultProfile}=await import('/src/game/stats.js');const rig=new Rig();applyAppearance(rig,defaultProfile());const t0=performance.now();for(let i=0;i<5;i++)applyAppearance(rig,defaultProfile());const ms=(performance.now()-t0)/5;let meshes=0,tris=0;const vis=o=>{for(let x=o;x;x=x.parent)if(!x.visible)return false;return true};rig.root.traverse(o=>{if(o.isMesh&&vis(o)){meshes++;const g=o.geometry;tris+=(g.index?g.index.count:g.attributes.position.count)/3}});return {meshes,tris:Math.round(tris),ms:Math.round(ms)}});console.log(JSON.stringify(r),errs.join('\n'));await b.close();

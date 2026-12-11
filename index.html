@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NinjaPunk · Cidade Infinita</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 fill=%22%230a0614%22/%3E%3Crect x=%223%22 y=%227%22 width=%2210%22 height=%222%22 fill=%22%2300e5ff%22/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="hud">
+      <div class="title">NINJA<span>PUNK</span></div>
+      <div id="stats"></div>
+      <div class="help">
+        <b>WASD</b> mover · <b>Shift</b> corrida ninja · <b>Espaço</b> pular · <b>Ctrl</b> slide / bullet jump / planar · <b>T</b> escalar<br />
+        <b>R</b> (segurar) linha de balanço · <b>Q / E</b> ganchos · <b>V</b> troca o ombro · <b>Alt + roda</b> zoom<br />
+        <b>Botão esq.</b> ataca (segure: golpe pesado) · <b>Botão dir.</b> escudo (na hora certa: parry) · <b>C</b> esquiva · <b>Tab</b> trava no alvo<br />
+        <b>Roda</b> troca de arma · <b>G</b> pistola/pesada (segure: recarrega) · <b>F</b> corpo a corpo · <b>1 2 3 4</b> peças · <b>Z</b> arma · <b>X</b> acessório<br />
+        <b>M</b> mapa (clique num jogador para caçar) · <b>J</b> caça o alvo na mira<br />
+        <b>B</b> mais um bot · <b>N</b> tira os bots (só offline) · <b>P</b> ou <b>Esc</b> pausa e menu · <b>H</b> esconde a ajuda · controle de Xbox, PlayStation ou Switch funciona
+      </div>
+    </div>
+    <div id="region"><div class="name"></div><div class="sub"></div></div>
+    <div id="status"></div>
+    <div id="gas"><div class="fill"></div><span>GÁS</span></div>
+    <div id="stamina"><div class="fill"></div><span>STAMINA</span></div>
+    <div id="loading">gerando cidade…</div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

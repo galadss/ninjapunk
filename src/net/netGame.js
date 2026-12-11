@@ -1,0 +1,557 @@
+import { Vector3 } from 'three';
+import { Player } from '../player/player.js';
+import { applyAppearance, animateAppearance } from '../player/appearance.js';
+import { computeStats, movementMods, sanitizeProfile } from '../game/stats.js';
+import { applySupply } from '../game/supply.js';
+import { COLORS } from '../game/combat/fx.js';
+import { F, IntentAccumulator, TICK_HZ, packState, unpackState, worldGen } from './protocol.js';
+import { CONFIG } from '../config.js';
+
+// Multiplayer dentro do jogo: manda o estado do jogador local a 20 Hz, cria um Player + Actor de
+// combate para cada jogador remoto (sem física: posição interpolada ~100 ms atrás, estado do
+// parkour copiado e o mesmo animador), reproduz a intenção de combate deles e aplica o que o
+// servidor decide (placar, partida, caixas). Ver protocol.js para quem manda em quê.
+const DELAY = 110; // ms de atraso de interpolação
+const EXTRAP = 250; // ms máximos de extrapolação quando faltam pacotes
+const lerp = (a, b, t) => a + (b - a) * t;
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const lerpAng = (a, b, t) => a + wrap(b - a) * t;
+const PHASE_NAME = { warmup: 'AQUECIMENTO', countdown: 'COMEÇANDO EM', match: 'MATA-MATA', results: 'FIM DA PARTIDA' };
+
+class RemoteCam {
+  constructor() {
+    this.yaw = 0;
+    this.pitch = 0.1;
+  }
+  lookDir(out) {
+    const cp = Math.cos(this.pitch);
+    return out.set(-Math.sin(this.yaw) * cp, -Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+  }
+}
+
+class Remote {
+  constructor(game, pub) {
+    this.game = game;
+    this.id = pub.id;
+    this.buf = [];
+    this.offset = null;
+    this.cam = new RemoteCam();
+    this.player = new Player();
+    this.profile = sanitizeProfile(pub.profile);
+    this.name = pub.name || this.profile.name;
+    applyAppearance(this.player.rig, this.profile, this.player.animator);
+    this.stats = computeStats(this.profile);
+    this.player.setMods(movementMods(this.stats));
+    this.player.group.visible = false; // aparece no primeiro estado
+    game.scene.add(this.player.group, this.player.fx);
+    this.actor = game.combat.addActor(this.player, this.stats, { remote: true, netId: this.id, id: this.id, name: this.name, team: this.id, color: COLORS.enemy });
+    this.actor.fighter.kills = pub.kills ?? 0;
+    this.actor.fighter.deaths = pub.deaths ?? 0;
+    this.away = !!pub.away;
+    // intenção pendente
+    this.presses = 0;
+    this.pendAb = [];
+    this.pendDodge = false;
+    this.pendReload = false;
+    this.held = false;
+    this.shield = false;
+    this.lockId = null;
+    this.aim = new Vector3();
+    this.move = new Vector3();
+    this.intent = { attackHeld: false, attackPressed: false, shield: false, cycle: 0, toggleRanged: false, toggleMelee: false, reload: false, dodge: false, lock: false, abilities: [], move: this.move, aim: this.aim, switchTo: null };
+    this.last = null;
+  }
+
+  setProfile(p) {
+    this.profile = sanitizeProfile(p);
+    this.name = this.profile.name;
+    applyAppearance(this.player.rig, this.profile, this.player.animator);
+    this.stats = computeStats(this.profile);
+    this.player.setMods(movementMods(this.stats));
+    this.game.combat.setStats(this.actor, this.stats);
+    this.actor.fighter.name = this.name;
+  }
+
+  push(msgs, now) {
+    for (const m of msgs) {
+      if (!Array.isArray(m.d)) continue;
+      const ts = Number(m.ts) || now;
+      const est = now - ts;
+      if (this.offset == null || est < this.offset) this.offset = est;
+      else this.offset += (est - this.offset) * 0.02; // deriva devagar se a rede piorar
+      this.buf.push({ lt: ts, s: unpackState(m.d), i: m.i ?? null, used: false });
+    }
+    this.buf.sort((a, b) => a.lt - b.lt);
+    if (this.buf.length > 40) this.buf.splice(0, this.buf.length - 40);
+  }
+
+  update(dt, now, physics) {
+    this.actor.netIntent = null;
+    const b = this.buf;
+    if (!b.length) return;
+    const rt = now - (this.offset ?? 0) - DELAY; // tempo do remetente que estamos mostrando
+    // intenções que já passaram
+    for (const e of b) {
+      if (e.lt > rt) break;
+      if (e.used) continue;
+      e.used = true;
+      const i = e.i;
+      if (!i) continue;
+      this.presses += i.p ?? 0;
+      if (i.ab) this.pendAb.push(...i.ab);
+      if (i.d) this.pendDodge = true;
+      if (i.r) this.pendReload = true;
+      this.held = !!i.h;
+      this.shield = !!i.s;
+      if (i.a) this.aim.set(i.a[0], i.a[1], i.a[2]);
+      if (i.m) this.move.set(i.m[0], 0, i.m[1]);
+      else this.move.set(0, 0, 0);
+      this.lockId = i.l ?? null;
+    }
+    // dois estados em volta de rt
+    let k = 0;
+    while (k < b.length - 1 && b[k + 1].lt <= rt) k++;
+    const A = b[k];
+    const B = b[k + 1];
+    let s;
+    if (B && A.lt <= rt) s = this._mix(A.s, B.s, (rt - A.lt) / Math.max(1, B.lt - A.lt));
+    else if (A.lt <= rt) s = this._extra(A.s, Math.min(EXTRAP, rt - A.lt) / 1000);
+    else s = A.s; // ainda antes do primeiro
+    // descarta o que ficou para trás (guarda um antes de rt)
+    if (k > 1) b.splice(0, k - 1);
+    this._apply(s, dt, physics);
+  }
+
+  _mix(a, b, t) {
+    const o = { ...a };
+    o.x = lerp(a.x, b.x, t);
+    o.y = lerp(a.y, b.y, t);
+    o.z = lerp(a.z, b.z, t);
+    o.vx = lerp(a.vx, b.vx, t);
+    o.vy = lerp(a.vy, b.vy, t);
+    o.vz = lerp(a.vz, b.vz, t);
+    o.heading = lerpAng(a.heading, b.heading, t);
+    o.camYaw = lerpAng(a.camYaw, b.camYaw, t);
+    o.camPitch = lerp(a.camPitch, b.camPitch, t);
+    if (a.faceYaw != null && b.faceYaw != null) o.faceYaw = lerpAng(a.faceYaw, b.faceYaw, t);
+    // âncoras dos cabos seguem o estado mais novo quando mudam
+    if (t > 0.5) Object.assign(o, { swing: b.swing, hook0: b.hook0, hook1: b.hook1, flags: b.flags, hp: b.hp, shield: b.shield, slot: b.slot });
+    return o;
+  }
+
+  _extra(a, sec) {
+    const o = { ...a };
+    o.x += a.vx * sec;
+    o.z += a.vz * sec;
+    if (!(a.flags & F.ground)) o.y += a.vy * sec;
+    return o;
+  }
+
+  _apply(s, dt, physics) {
+    const pl = this.player;
+    const st = pl.state;
+    const f = this.actor.fighter;
+    const a = this.actor;
+    pl.group.visible = true;
+    pl.position.set(s.x, s.y, s.z);
+    pl.velocity.set(s.vx, s.vy, s.vz);
+    pl.heading = s.heading;
+    pl.onGround = !!(s.flags & F.ground);
+    pl.surface = s.surface;
+    st.wallRun = !!(s.flags & F.wallRun);
+    st.slide = !!(s.flags & F.slide);
+    st.crawl = !!(s.flags & F.crawl);
+    st.latch = !!(s.flags & F.latch);
+    st.glide = !!(s.flags & F.glide);
+    st.ninja = !!(s.flags & F.ninja);
+    st.wallMode = s.flags & F.wallV ? 'vertical' : 'along';
+    st.roll = s.roll;
+    st.bullet = s.bullet;
+    st.flip = s.flip;
+    st.impact = s.impact;
+    st.landed = s.landed;
+    st.wallN.x = s.wnx;
+    st.wallN.z = s.wnz;
+    st.wallT.x = s.wtx;
+    st.wallT.z = s.wtz;
+    const c = pl.cables;
+    c.gassing = !!(s.flags & F.gas);
+    const anc = (h, v) => {
+      h.attached = !!v;
+      if (v) h.anchor.set(v[0], v[1], v[2]);
+    };
+    anc(c.swing, s.swing);
+    anc(c.hooks[0], s.hook0);
+    anc(c.hooks[1], s.hook1);
+    this.cam.yaw = s.camYaw;
+    this.cam.pitch = s.camPitch;
+    a.netPitch = s.camPitch;
+    // lutador: a máquina dele manda na vida, escudo, morte e estados
+    const dead = !!(s.flags & F.dead);
+    if (dead && !f.dead) {
+      f.dead = true;
+      f.deadT = 0;
+      f.hp = 0;
+      f.shieldUp = false;
+      a.atk = null;
+    } else if (!dead && f.dead) {
+      f.respawn();
+      pl.group.visible = true;
+    }
+    f.maxHp = s.maxHp || f.maxHp;
+    f.hp = dead ? 0 : s.hp;
+    f.shield = s.shield;
+    f.stealthT = s.flags & F.stealth ? Math.max(f.stealthT, 0.2) : 0;
+    f.scanT = s.flags & F.scan ? Math.max(f.scanT, 0.2) : 0;
+    f.st.stun = s.flags & F.stun ? Math.max(f.st.stun, 0.1) : 0;
+    if (s.flags & F.reload) f.reload ??= { slot: f.slot, kind: 'mag', t: 0, dur: 1.5, net: true };
+    else if (f.reload?.net) f.reload = null;
+    // intenção deste quadro
+    const it = this.intent;
+    it.attackPressed = this.presses > 0;
+    if (this.presses > 0) this.presses--;
+    it.attackHeld = this.held || it.attackPressed;
+    it.shield = this.shield;
+    it.abilities = this.pendAb;
+    this.pendAb = [];
+    it.dodge = this.pendDodge;
+    it.reload = this.pendReload;
+    this.pendDodge = this.pendReload = false;
+    it.switchTo = s.slot !== f.slot ? s.slot : null;
+    a.netIntent = it;
+    a.lock = this.lockId ? this.game.remotes.get(this.lockId)?.actor ?? (this.lockId === this.game.client.id ? this.game.me : null) : null;
+    pl.faceYaw = s.faceYaw;
+    pl.animator.update(dt, physics, this.cam);
+    this.last = s;
+  }
+
+  dispose() {
+    this.game.scene.remove(this.player.group, this.player.fx);
+    this.game.combat.removeActor(this.actor);
+  }
+}
+
+export class NetGame {
+  // client: NetClient; me: Actor local; supplyView: desenha as caixas; hud: CombatHud
+  constructor({ client, combat, scene, physics, me, supplyView, hud, gamepad, seedParam, onWorldMismatch }) {
+    this.client = client;
+    this.combat = combat;
+    this.scene = scene;
+    this.physics = physics;
+    this.me = me;
+    this.supplyView = supplyView;
+    this.hud = hud;
+    this.gamepad = gamepad;
+    this.seedParam = seedParam;
+    this.onWorldMismatch = onWorldMismatch;
+    this.remotes = new Map();
+    this.room = null;
+    this.boxes = new Map();
+    this.acc = new IntentAccumulator();
+    this.sendT = 0;
+    this.picking = new Map();
+    this.phase = null;
+    this.timeLeft = null;
+    this.scores = [];
+    this.hostId = null;
+    this.stats = { sent: 0, recv: 0 };
+    combat.net = this;
+    me.netId = null;
+    this._ui();
+    this._wire();
+  }
+
+  get connected() {
+    return !!this.room && this.client.open;
+  }
+
+  _wire() {
+    const c = this.client;
+    c.on('status', (m) => {
+      this.status = m.status;
+      this._banner();
+    });
+    c.on('welcome', () => this._afterWelcome?.());
+    c.on('error', (m) => {
+      this.hud.toast(`ONLINE: ${m.msg ?? m.code}`);
+      this.lastError = m;
+    });
+    c.on('joined', (m) => this._joined(m));
+    c.on('player+', (m) => this._add(m.p));
+    c.on('player-', (m) => {
+      const r = this.remotes.get(m.id);
+      if (!r) return;
+      this.hud.toast(`${r.name} saiu`);
+      r.dispose();
+      this.remotes.delete(m.id);
+    });
+    c.on('away', (m) => {
+      const r = this.remotes.get(m.id);
+      if (r) {
+        r.away = m.on;
+        r.player.group.visible = !m.on;
+      }
+    });
+    c.on('profile', (m) => this.remotes.get(m.id)?.setProfile(m.profile));
+    c.on('host', (m) => {
+      this.hostId = m.id;
+      if (m.id === c.id) this.hud.toast('VOCÊ É O ANFITRIÃO');
+    });
+    c.on('snap', (m) => {
+      const now = performance.now();
+      for (const [id, msgs] of Object.entries(m.p)) {
+        this.stats.recv += msgs.length;
+        this.remotes.get(id)?.push(msgs, now);
+      }
+    });
+    c.on('hurt', (m) => this._hurt(m));
+    c.on('kill', (m) => this._kill(m));
+    c.on('fx', (m) => {
+      const f = this.me.fighter;
+      if (m.stun) {
+        f.applyStatus({ stun: m.stun, force: true });
+        this.me.atk = null;
+      }
+    });
+    c.on('grant', (m) => {
+      const got = applySupply(this.me.fighter, m.kind);
+      this.hud.toast(`+ ${got.join(' · ')}`);
+      this.gamepad?.vibrate(0.3, 60);
+    });
+    c.on('supply', (m) => this._supply(m.ev));
+    c.on('match', (m) => {
+      const prev = this.phase;
+      this.phase = m.state;
+      this.timeLeft = m.timeLeft;
+      this.scores = m.scores ?? this.scores;
+      if (prev !== m.state) {
+        if (m.state === 'match') this.hud.toast('VALENDO! MATA-MATA');
+        if (m.state === 'results') this.hud.toast(m.winner === c.id ? 'VOCÊ VENCEU!' : `VENCEDOR: ${this._name(m.winner)}`);
+        if (m.state === 'match') {
+          // partida nova: todo mundo renasce cheio
+          this.combat._respawn(this.me);
+        }
+      }
+      this._banner();
+    });
+    c.on('room', (m) => {
+      this.room = m.room;
+      this._banner();
+    });
+    c.on('chat', (m) => this.hud.toast(`${this._name(m.id)}: ${m.text}`));
+  }
+
+  // ---------- salas ----------
+  joinQuick() {
+    this._afterWelcome = () => this.client.send({ t: 'join' });
+    if (this.client.status === 'online') this._afterWelcome();
+  }
+
+  joinCode(code, password) {
+    this._afterWelcome = () => this.client.send({ t: 'join', code, password });
+    if (this.client.status === 'online') this._afterWelcome();
+  }
+
+  create(opts) {
+    this._afterWelcome = () => this.client.send({ t: 'create', ...opts });
+    if (this.client.status === 'online') this._afterWelcome();
+  }
+
+  _joined(m) {
+    const room = m.room;
+    // a cidade precisa ser igual em todo mundo (semente e escala)
+    if (room.gen !== worldGen(CONFIG) || String(room.seed) !== String(this.seedParam)) {
+      this.onWorldMismatch?.(room);
+      return;
+    }
+    this.room = room;
+    this.hostId = room.host;
+    this.phase = room.phase;
+    this.timeLeft = room.timeLeft;
+    this.scores = m.scores ?? [];
+    // depois de reconectar, recomeça do zero
+    for (const r of this.remotes.values()) r.dispose();
+    this.remotes.clear();
+    for (const p of m.players) this._add(p);
+    this.supplyView.apply([...this.boxes.values()].map((b) => ({ type: 'despawn', box: b })));
+    this.boxes.clear();
+    this._supply(m.boxes.map((b) => ({ type: 'spawn', box: b })));
+    this.me.netId = m.you;
+    this.me.fighter.id = m.you;
+    this._afterWelcome = () => this.client.send({ t: 'join', code: room.code });
+    this.hud.toast(m.resumed ? 'RECONECTADO' : `SALA ${room.code} · ${m.players.length + 1} jogador(es)`);
+    this._banner();
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.get('room') !== room.code) {
+        u.searchParams.set('room', room.code);
+        u.searchParams.delete('mp');
+        history.replaceState(null, '', u);
+      }
+    } catch {
+      /* sem history */
+    }
+  }
+
+  _add(p) {
+    if (p.id === this.client.id || this.remotes.has(p.id)) return;
+    const r = new Remote(this, p);
+    this.remotes.set(p.id, r);
+    if (this.room) this.hud.toast(`${r.name} entrou`);
+  }
+
+  _name(id) {
+    if (!id) return '—';
+    if (id === this.client.id) return this.me.fighter.name;
+    return this.remotes.get(id)?.name ?? '???';
+  }
+
+  _actor(id) {
+    if (id === this.client.id) return this.me;
+    return this.remotes.get(id)?.actor ?? null;
+  }
+
+  // ---------- eventos de combate ----------
+  sendHurt(src, h, r) {
+    this.client.send({ t: 'hurt', by: src?.netId ?? (src?.local ? this.client.id : null), dmg: Math.round(r.dealt), crit: !!h.crit, kind: h.kind, parried: !!r.parried, blocked: !!r.blocked, broke: !!r.broke });
+  }
+
+  sendKill(src) {
+    this.client.send({ t: 'kill', by: src && src !== this.me ? src.netId : null });
+  }
+
+  sendFx(target, stun) {
+    if (target.netId) this.client.send({ t: 'fx', to: target.netId, stun });
+  }
+
+  _hurt(m) {
+    const tgt = this._actor(m.id);
+    if (!tgt || tgt.local) return;
+    const v = tgt.chest(new Vector3());
+    v.y += 0.7;
+    const fx = this.combat.fx;
+    if (m.parried) {
+      fx.ring(tgt.chest(new Vector3()), 1.6, COLORS.gold, 0.3);
+      fx.number(v, 'PARRY', 'parry');
+    } else if (m.broke) fx.number(v, 'ESCUDO QUEBROU', 'broke');
+    else if (m.blocked && m.dmg <= 0) fx.number(v, 'bloqueio', 'block');
+    if (m.dmg > 0) fx.number(v, String(m.dmg), m.crit ? 'crit' : '');
+    if (m.by === this.client.id && m.dmg > 0) this.hud.hitMarker(m.crit, false);
+    tgt.lastHitBy = this._actor(m.by);
+  }
+
+  _kill(m) {
+    const byMe = m.by === this.client.id;
+    const meDead = m.id === this.client.id;
+    this.hud.killFeed(m.by ? this._name(m.by) : null, this._name(m.id), byMe, meDead);
+    if (byMe) this.hud.hitMarker(false, true);
+    this.scores = m.score ?? this.scores;
+    for (const [id, k, d] of this.scores) {
+      const a = this._actor(id);
+      if (a) {
+        a.fighter.kills = k;
+        a.fighter.deaths = d;
+      }
+    }
+    const tgt = this._actor(m.id);
+    if (tgt && !tgt.local && !tgt.fighter.dead) {
+      tgt.fighter.dead = true;
+      tgt.fighter.deadT = 0;
+      tgt.fighter.hp = 0;
+    }
+    this._banner();
+  }
+
+  _supply(ev) {
+    for (const e of ev) {
+      if (e.type === 'spawn') this.boxes.set(e.box.id, { ...e.box });
+      else this.boxes.delete(e.box.id);
+    }
+    this.supplyView.apply(ev);
+  }
+
+  // ---------- por quadro ----------
+  recordIntent(it) {
+    this.acc.add(it);
+  }
+
+  update(dt, camCtrl, groundY) {
+    const now = performance.now();
+    const me = this.me;
+    if (this.room && this.client.open) {
+      this.sendT += dt;
+      if (this.sendT >= 1 / TICK_HZ) {
+        this.sendT = 0;
+        const lockId = me.lock ? (me.lock.netId ?? null) : null;
+        this.client.send({ t: 's', d: packState(me.player, me.fighter, camCtrl.yaw, camCtrl.pitch), i: this.acc.pack(lockId), ts: Math.round(now) });
+        this.stats.sent++;
+      }
+      // caixas: pede ao servidor a que estiver encostada
+      const p = me.pos;
+      if (!me.fighter.dead && Math.abs(p.y - groundY) < 2.5) {
+        for (const b of this.boxes.values()) {
+          if (b.fall > 0) continue;
+          if ((b.x - p.x) ** 2 + (b.z - p.z) ** 2 > 2.4 * 2.4) continue; // o servidor confere com folga
+          if (now - (this.picking.get(b.id) ?? 0) < 600) continue;
+          this.picking.set(b.id, now);
+          this.client.send({ t: 'pick', id: b.id });
+        }
+      }
+      for (const b of this.boxes.values()) if (b.fall > 0) b.fall = Math.max(0, b.fall - dt);
+      if (this.timeLeft != null) this.timeLeft = Math.max(0, this.timeLeft - dt);
+    }
+    for (const r of this.remotes.values()) {
+      if (r.away) r.actor.netIntent = null;
+      else r.update(dt, now, this.physics);
+    }
+    this._bannerT = (this._bannerT ?? 0) + dt;
+    if (this._bannerT > 0.25) {
+      this._bannerT = 0;
+      this._banner();
+    }
+  }
+
+  animate(t) {
+    for (const r of this.remotes.values()) animateAppearance(r.player.rig, t);
+  }
+
+  // ---------- faixa no topo: sala, fase, tempo, placar, ping ----------
+  _ui() {
+    const el = document.createElement('div');
+    el.className = 'nethud';
+    el.innerHTML = '<div class="nh-top"><span class="nh-phase"></span><span class="nh-time"></span></div><div class="nh-score"></div><div class="nh-meta"></div>';
+    document.body.appendChild(el);
+    this.el = el;
+    this.elPhase = el.querySelector('.nh-phase');
+    this.elTime = el.querySelector('.nh-time');
+    this.elScore = el.querySelector('.nh-score');
+    this.elMeta = el.querySelector('.nh-meta');
+  }
+
+  show(on) {
+    this.el.style.display = on ? 'block' : 'none';
+  }
+
+  _banner() {
+    if (!this.el) return;
+    const fmt = (s) => (s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
+    this.elPhase.textContent = this.room ? PHASE_NAME[this.phase] ?? '' : this.status === 'reconectando' ? 'RECONECTANDO…' : 'CONECTANDO…';
+    this.elTime.textContent = this.phase === 'countdown' ? Math.ceil(this.timeLeft ?? 0) : fmt(this.timeLeft);
+    const all = this.phase === 'results';
+    const rows = (this.scores ?? []).slice(0, all ? 16 : 3).map(([id, k, d], i) => `<div class="${id === this.client.id ? 'me' : ''}"><b>${i + 1}</b> ${esc(this._name(id))} <span>${k} / ${d}</span></div>`);
+    this.elScore.innerHTML = rows.join('');
+    this.el.classList.toggle('results', all);
+    const ping = this.client.rtt ? `${Math.round(this.client.rtt)} ms` : '';
+    this.elMeta.textContent = this.room ? `sala ${this.room.code} · ${this.remotes.size + 1}/${this.room.max} · ${ping}${this.hostId === this.client.id ? ' · anfitrião' : ''}` : '';
+  }
+
+  dispose() {
+    for (const r of this.remotes.values()) r.dispose();
+    this.remotes.clear();
+    this.client.close();
+    this.el.remove();
+    this.combat.net = null;
+  }
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
