@@ -83,3 +83,9 @@ Em alta velocidade a física usa mais subpassos (no máximo 15 cm cada) para nã
 
 ### Movimento
 `player/player.js`: a inclinação vem da normal do relevo. Subida desacelera, descida acelera um pouco, e acima de 40° o personagem é barrado e escorrega (verificado em cada subpasso de 120 Hz). No wall-run o modelo gira com os pés na parede: o 'cima' do corpo vira a normal da parede. De frente sobe na vertical e faz mantle na borda; em ângulo corre ao longo da parede com gravidade reduzida.
+
+## Online, Vercel e app Windows
+
+- Site: https://ninjapunk2.vercel.app (Vercel publica cada commit na `main`; o servidor multiplayer é a função `api/ws.js`).
+- Servidor local: `npm run server` (porta 8787, serve `dist/` e o WebSocket em `/api/ws`).
+- App Windows: `npm run app` abre no Electron; `npm run dist:win` gera o instalador. O GitHub Actions gera o instalador a cada commit na Release `latest`.
