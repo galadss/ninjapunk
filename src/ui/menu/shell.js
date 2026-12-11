@@ -331,6 +331,7 @@ export class Shell {
         <button class="sh-mode" data-act="go" data-to="rooms"><b>Salas abertas</b><small>veja as salas públicas e escolha uma</small></button>
         <button class="sh-mode" data-act="go" data-to="create"><b>Criar sala</b><small>nome, senha, duração e vagas</small></button>
         <button class="sh-mode" data-act="go" data-to="code"><b>Entrar com código</b><small>código de 6 letras que um amigo passou</small></button>
+        <button class="sh-mode span" data-act="mp-watch"><b>Assistir uma partida</b><small>só olhar, sem jogar: a sala aberta a espectadores com mais gente</small></button>
       </div>${this._heroCard()}`;
   }
 
@@ -567,6 +568,8 @@ export class Shell {
       // multiplayer
       case 'mp-quick':
         return this._needChar(() => this._online({ quick: true }, 'Procurando partida'));
+      case 'mp-watch':
+        return this._online({ spectate: true }, 'Procurando uma partida para assistir');
       case 'rooms-refresh':
         return this._loadRooms();
       case 'room-join': {

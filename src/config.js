@@ -21,7 +21,9 @@ const K = S / 5; // 1 na escala padrão
 // resolução começando em 1x, caindo até 0,5x se não segurar 30 fps. Qualquer ?perf (até vazio) mostra o
 // painel de medição (src/ui/perfOverlay.js); ?bench faz a câmera dos menus atravessar a cidade.
 export const PERF = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('perf') : null;
-export const MOBILE_PRESET = PERF === 'mobile';
+// Tela de toque sem mouse (celular, tablet): o preset leve liga sozinho (E3). ?perf=desktop força o padrão.
+export const TOUCH_DEVICE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+export const MOBILE_PRESET = PERF === 'mobile' || (TOUCH_DEVICE && PERF !== 'desktop');
 const M = MOBILE_PRESET;
 
 // Parâmetros globais. Ajuste aqui para trocar desempenho por densidade visual.

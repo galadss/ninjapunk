@@ -1,5 +1,5 @@
 import { Color, Timer } from 'three';
-import { CONFIG, PERF } from './config.js';
+import { CONFIG, MOBILE_PRESET, PERF } from './config.js';
 import { createRenderer } from './core/renderer.js';
 import { hashString } from './core/prng.js';
 import { createPostProcessing } from './effects/postprocessing.js';
@@ -96,7 +96,7 @@ const gamepad = new GamepadInput(input);
 const camCtrl = new ThirdPersonCamera(camera);
 const post = createPostProcessing(renderer, scene, camera);
 const hud = new Hud();
-const perf = PERF != null ? new PerfOverlay(renderer, { preset: PERF || 'padrão', bench: BENCH }) : null;
+const perf = PERF != null ? new PerfOverlay(renderer, { preset: MOBILE_PRESET ? 'mobile' : 'padrão', bench: BENCH }) : null;
 input.onToggleHud = () => hud.toggle();
 
 // ---------- Personagens e menus ----------
@@ -167,6 +167,8 @@ let netTimer = null;
 let netSession = null;
 let spectating = false; // entrou só para assistir: sem jogador local, a câmera segue quem joga
 const spectator = new Spectator({ camera, camCtrl, physics, input });
+spectator.onMenu = () => pause();
+spectator.onFullscreen = () => shell.toggleFullscreen();
 // partidas rodam no PC de quem cria a sala; o lobby (Vercel) só acha a sala e liga os jogadores
 // (WebRTC direto, ou ponte pelo lobby quando a rede bloqueia). Ver src/net/p2p.js.
 function startOnline({ quick = false, code = null, password = null, create = null, spectate = false } = {}, cb = {}) {
@@ -239,6 +241,7 @@ function beginSpectating() {
   player.fx.visible = false;
   const help = document.querySelector('#hud .help');
   if (help) help.style.display = 'none'; // as teclas do jogador não valem aqui; o Spectator mostra as dele
+  document.body.classList.add('spectating');
   spectator.begin(net, player.position);
 }
 
