@@ -95,5 +95,12 @@ if (view === 'lineup' || view === 'back') {
   floor.visible = false;
   cam.position.set(0, 2, 8.6); cam.lookAt(0, 2, 0);
 }
+if (view === 'acao') {
+  // personagem animado de verdade (Player + animador + camada de mira) num quadro de uma ação:
+  // kind = pistola | longa | balistico | capa | corrida ; t = segundos simulados
+  const { acao } = await import('./acao.js');
+  const res = acao(scene, cam, Q, { PAL, BODY, HEADS, ARMS_L, ARMS_R, LEGS, MELEE, SIDEARMS, LONGGUNS, ACCESSORIES });
+  floor.position.copy(res.floor ?? new THREE.Vector3());
+}
 composer.render();
 window.__done = true;

@@ -163,6 +163,7 @@ export function applyAppearance(rig, profile, animator = null) {
   paint(rig, look);
   disposeParts(rig);
   rig.animated = [];
+  rig.clothSpec = null; // capa simulada (o acessório cloak preenche)
 
   // esconde o boneco base do rig (as peças novas o substituem por completo)
   if (!rig.baseMeshes) {
@@ -177,6 +178,7 @@ export function applyAppearance(rig, profile, animator = null) {
   const bulk = byId(BODIES, look.body).bulk;
   const k = 1 + (bulk - 1) * 0.92; // leve 0,8 · médio 1 · pesado 1,35
   const torsoW = 1.28 * (1 + (bulk - 1) * 0.8);
+  rig.clothBulk = 1 + (bulk - 1) * 0.8; // esferas de colisão dos tecidos
 
   const P = {};
   for (const p of ['armacao', ...PARTS, ...Object.values(SKELETON)]) P[p] = partFactory(rig, p);

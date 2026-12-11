@@ -148,6 +148,7 @@ export class CombatSystem {
     a.gate = new GatedInput(a.input, a);
     a.spawnAt.copy(player.position);
     player.combatPose = (rig, dt, mode) => a.pose.apply(rig, dt, mode, opts.local ? this.camCtrl.pitch : a.remote ? a.netPitch : a.bot?.pitch ?? 0.1);
+    player.combatAim = (rig, dt, mode) => a.pose.aim(rig, dt, mode);
     setActiveWeapon(player.rig, f.slot);
     a.bubble = this.fx.prop('bubble', 0x40e8ff);
     a.bubble.visible = false;
@@ -698,6 +699,8 @@ export class CombatSystem {
   }
 
   _muzzle(a, out) {
+    // com a arma na mão, a boca do cano de verdade (a camada de mira atualiza a cada quadro)
+    if (a.pose.muzzleOk) return out.copy(a.pose.muzzle);
     const pl = a.player;
     const yaw = pl.faceYaw ?? pl.heading;
     // mão direita, um pouco à frente do peito

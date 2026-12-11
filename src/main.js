@@ -20,6 +20,7 @@ import { World } from './world/terrain/world.js';
 import { ProfileStore } from './game/profile.js';
 import { computeStats, movementMods } from './game/stats.js';
 import { animateAppearance, applyAppearance } from './player/appearance.js';
+import { CLOTH_VIEW } from './player/cloth.js';
 import { Lobby } from './ui/lobby.js';
 import { Shell } from './ui/menu/shell.js';
 import { settings } from './ui/menu/settings.js';
@@ -48,6 +49,7 @@ const world = new World(seed); // mesmas camadas do worker, usadas pela física 
 
 // ---------- Núcleo ----------
 const { renderer, scene, camera } = createRenderer(document.getElementById('app'));
+CLOTH_VIEW.pos = camera.position; // nível de detalhe dos tecidos (capa, cachecol)
 
 // ---------- Mundo (pools reciclados por slot de chunk) ----------
 const slotCount = (2 * CONFIG.viewRadius + 1) ** 2;
