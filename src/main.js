@@ -39,6 +39,9 @@ import { NetClient } from './net/netClient.js';
 import { OnlineSession, lobbyUrl } from './net/p2p.js';
 import { NetGame } from './net/netGame.js';
 import { worldGen } from './net/protocol.js';
+import { GameAudio } from './audio/gameAudio.js';
+import { sfx } from './audio/bus.js';
+import { Onomato } from './ui/onomato.js';
 import { PerfOverlay } from './ui/perfOverlay.js';
 import { Spectator } from './ui/spectator.js';
 
@@ -124,6 +127,9 @@ applyProfile(profile);
 // ---------- Combate ----------
 const combatHud = new CombatHud(camera);
 const hookInd = new HookIndicator();
+// ---------- Áudio e onomatopeias (tudo sintetizado; liga no primeiro clique ou tecla) ----------
+const audio = new GameAudio({ settings, camera });
+const onomato = new Onomato({ camera, settings });
 combat = new CombatSystem({ scene, camera, physics, world, camCtrl, input, gamepad, hud: combatHud, findSpawn: findSpawnNear });
 const me = combat.addActor(player, stats, { local: true, id: 'me', name: profile.name, team: 'player', color: COLORS.player, profile });
 combat.refit(me);
@@ -291,6 +297,7 @@ function swapLocal(box) {
   const old = combat.swapPart(me, b.part.slot, b.part.id);
   if (old) supply.dropPart(p.x + 1.2, p.z + 0.4, { slot: b.part.slot, id: old });
   combatHud.partSwapped(b.part);
+  sfx.emit('partSwap', {});
   gamepad.vibrate(0.4, 80);
   supplyView.apply(supply.flush());
 }
@@ -305,6 +312,7 @@ function updateSupply(dt) {
     if (!box) continue;
     const got = applySupply(a.fighter, box.kind);
     if (a.local) {
+      sfx.emit('pickup', {});
       combatHud.toast(`+ ${got.join(' · ')}`);
       gamepad.vibrate(0.3, 60);
     }
@@ -488,7 +496,7 @@ window.addEventListener('resize', () => {
   reflection.resize();
 });
 
-window.__ninjapunk = { net: null, CONFIG, seed, world, chunks, player, renderer, camera, camCtrl, physics, hud, shell, store, settings, combat, bots, spawnBot, input, supply, hunt, minimap, nav, get profile() { return profile; }, get stats() { return stats; }, spectator, get spectating() { return spectating; } };
+window.__ninjapunk = { audio, onomato, net: null, CONFIG, seed, world, chunks, player, renderer, camera, camCtrl, physics, hud, shell, store, settings, combat, bots, spawnBot, input, supply, hunt, minimap, nav, get profile() { return profile; }, get stats() { return stats; }, spectator, get spectating() { return spectating; } };
 
 const timer = new Timer();
 timer.connect(document);
@@ -637,6 +645,9 @@ function frame(ts) {
   net?.animate(t);
   buildings.update(t);
   neons.update(t);
+
+  audio.update(dt, { inGame, paused, started, combat, me, player, region, physics });
+  onomato.update(dt, { inGame: inGame && started && !paused, me, actors: combat.actors });
 
   renderer.info.reset();
   post.render(dt);

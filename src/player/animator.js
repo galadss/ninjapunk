@@ -8,6 +8,7 @@ import { CLOTH_VIEW, Cloth } from './cloth.js';
 import { setWorldQuaternion, solveTwoBone } from './ik.js';
 import { DIM } from './rig.js';
 import { D2R, gaitParams, gaitWeights, legAngles, legFK, mix } from './gait.js';
+import { sfx } from '../audio/bus.js';
 
 // Animação procedural em camadas sobre o esqueleto:
 //  1. orientação da raiz por modo (chão, parede, balanço, gancho...) + giros no pivô
@@ -1015,6 +1016,7 @@ export class Animator {
           if (!f.planted) {
             f.planted = true;
             f.pos.copy(f.to);
+            sfx.emit('step', { pl: this.player, wall: surf.kind !== 'ground' });
           }
           f.pitch = legAngles(w, u, duty).pitch * shape;
           // apoio longe demais (teleporte, queda) -> recoloca

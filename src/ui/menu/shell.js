@@ -1,6 +1,6 @@
 import { BODIES } from '../../game/catalog.js';
 import { MAX_PROFILES, blankProfile } from '../../game/profile.js';
-import { DURATIONS } from '../../game/matchRules.js';
+import { DURATIONS, MAPS, MAP_ORDER, MODES, MODE_ORDER, fixCombo, mapWarning, modeAllowsMap } from '../../game/matchRules.js';
 import { SETTINGS } from './settings.js';
 import { MenuNav } from './nav.js';
 import { fillPortraits } from './thumbs.js';
@@ -31,19 +31,9 @@ const MAIN_ITEMS = [
   { id: 'about', name: 'Quem somos nós', sub: 'quem faz o NinjaPunk' },
 ];
 
-const MODES_UI = [
-  { id: 'deathmatch', name: 'Mata-mata', ok: true },
-  { id: 'br', name: 'Battle royale' },
-  { id: 'duos', name: 'Duplas' },
-  { id: 'ctf', name: 'Rouba bandeira' },
-  { id: 'koth', name: 'Rei da montanha' },
-];
-const MAPS_UI = [
-  { id: 'small', name: 'Pequeno' },
-  { id: 'medium', name: 'Médio' },
-  { id: 'large', name: 'Grande' },
-  { id: 'infinite', name: 'Infinito', ok: true },
-];
+// modos e mapas vêm das regras compartilhadas com o servidor (ready = já implementado)
+const MODES_UI = MODE_ORDER.map((id) => ({ id, name: MODES[id].name, ok: MODES[id].ready }));
+const MAPS_UI = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name, ok: MAPS[id].ready }));
 const PHASE_UI = { warmup: 'aquecendo', countdown: 'começando', match: 'em partida', results: 'resultados' };
 const WATCH_UI = [
   { id: 'off', name: 'Ninguém' },
@@ -353,7 +343,7 @@ export class Shell {
     else
       body = `<table class="sh-table"><thead><tr><th>Sala</th><th>Modo</th><th>Jogadores</th><th>Estado</th><th></th></tr></thead><tbody>${r.list
         .map(
-          (x) => `<tr><td><b>${esc(x.name)}</b> <small>${esc(x.code)}</small></td><td>${x.mode === 'deathmatch' ? 'Mata-mata' : esc(x.mode)}</td><td>${x.players}/${x.max}</td><td>${PHASE_UI[x.phase] ?? esc(x.phase)}${x.locked ? ' · 🔒' : ''}</td>
+          (x) => `<tr><td><b>${esc(x.name)}</b> <small>${esc(x.code)}</small></td><td>${esc(MODES[x.mode]?.name ?? x.mode)}${x.map && MAPS[x.map] ? ` <small>${esc(MAPS[x.map].name)}</small>` : ''}</td><td>${x.players}/${x.max}</td><td>${PHASE_UI[x.phase] ?? esc(x.phase)}${x.locked ? ' · 🔒' : ''}</td>
           <td class="acts"><button class="sh-btn small" data-act="room-join" data-code="${esc(x.code)}" data-locked="${x.locked ? 1 : ''}" ${x.players >= x.max ? 'disabled' : ''}>${x.players >= x.max ? 'cheia' : 'Entrar'}</button>${
             x.watch && x.watch !== 'off' && x.players > 0
               ? ` <button class="sh-btn small ghost" data-act="room-watch" data-code="${esc(x.code)}" data-locked="${x.locked ? 1 : ''}" ${(x.specs ?? 0) >= (x.maxSpecs ?? 8) ? 'disabled' : ''} title="só assistir, sem ocupar vaga">${(x.specs ?? 0) >= (x.maxSpecs ?? 8) ? 'sem lugar' : `Assistir${x.specs ? ` · ${x.specs}` : ''}`}</button>`
@@ -368,7 +358,7 @@ export class Shell {
 
   _seg(bind, opts, cur) {
     return `<div class="sh-seg">${opts
-      .map((o) => `<button data-act="seg" data-bind="${bind}" data-v="${o.id}" class="${String(o.id) === String(cur) ? 'on' : ''}" ${o.ok === false ? `disabled title="em breve"` : ''}>${o.name}${o.ok === false ? '<i>em breve</i>' : ''}</button>`)
+      .map((o) => `<button data-act="seg" data-bind="${bind}" data-v="${o.id}" class="${String(o.id) === String(cur) ? 'on' : ''}" ${o.ok === false ? `disabled title="${o.why ?? 'em breve'}"` : ''}>${o.name}${o.ok === false ? `<i>${o.why ? 'não combina' : 'em breve'}</i>` : ''}</button>`)
       .join('')}</div>`;
   }
 
@@ -382,14 +372,23 @@ export class Shell {
         <label>Senha <small>(opcional)</small><input data-bind="create.password" value="${esc(f.password)}" maxlength="24" type="password" autocomplete="new-password" /></label>
         <label class="chk"><input type="checkbox" data-bind="create.public" ${f.public ? 'checked' : ''} /> Aparece em Salas abertas</label>
         <div class="fld"><span>Modo</span>${this._seg('create.mode', MODES_UI.map((m) => ({ ...m, ok: !!m.ok })), f.mode)}</div>
-        <div class="fld"><span>Mapa</span>${this._seg('create.map', MAPS_UI.map((m) => ({ ...m, ok: !!m.ok })), f.map)}</div>
+        <div class="fld"><span>Mapa</span>${this._seg('create.map', MAPS_UI.map((m) => (m.ok && !modeAllowsMap(f.mode, m.id) ? { ...m, ok: false, why: `${MODES[f.mode].name} não usa este mapa` } : { ...m, ok: !!m.ok })), f.map)}</div>
         <div class="fld"><span>Duração</span>${this._seg('create.duration', durs, f.duration)}
           ${f.duration === 'custom' ? `<label class="inline">minutos <input type="number" min="1" max="120" data-bind="create.custom" value="${f.custom}" /></label>` : ''}</div>
         <div class="fld"><span>Quem pode assistir</span>${this._seg('create.spectators', WATCH_UI, f.spectators)}</div>
         <div class="fld"><span>Vagas</span><span class="row stepper"><button class="sh-btn small" data-act="cr-max" data-d="-1">−</button><output>${f.maxPlayers}</output><button class="sh-btn small" data-act="cr-max" data-d="1">+</button></span></div>
+        ${this.createNotes?.length ? `<p class="sh-hint warn">${this.createNotes.map(esc).join('<br>')}</p>` : ''}
+        ${mapWarning(this._createRules()) ? `<p class="sh-hint warn">${esc(mapWarning(this._createRules()))}</p>` : ''}
         <p class="sh-hint">Outros modos e tamanhos de mapa chegam numa próxima etapa. A cidade da sala é a mesma desta tela.</p>
         <button class="sh-btn primary big" data-act="cr-go">Criar e entrar</button>
       </div>`;
+  }
+
+  // regras que o formulário de criar sala vai mandar
+  _createRules() {
+    const f = this.createForm;
+    const duration = f.duration === 'custom' ? Math.max(1, Math.min(120, Math.round(Number(f.custom) || 15))) : f.duration;
+    return { mode: f.mode, map: f.map, duration, maxPlayers: f.maxPlayers, scoreLimit: f.scoreLimit ?? MODES[f.mode]?.scoreLimit ?? 0, spectators: f.spectators ?? 'link' };
   }
 
   _r_code() {
@@ -418,8 +417,11 @@ export class Shell {
     const pct = (v) => `${v}%`;
     let rows = '';
     if (t === 'audio')
-      rows = `<p class="sh-hint">O jogo ainda não tem som. Os volumes ficam guardados e passam a valer quando o áudio entrar.</p>
-        ${this._row('audio.master', 'Volume geral', pct)}${this._row('audio.music', 'Música', pct)}${this._row('audio.sfx', 'Efeitos', pct)}${this._row('audio.voice', 'Vozes', pct)}${this._row('audio.muteUnfocused', 'Silenciar fora da janela')}`;
+      rows = `${this._row('audio.master', 'Volume geral', pct)}${this._row('audio.music', 'Música', pct)}${this._row('audio.sfx', 'Efeitos', pct)}${this._row('audio.voice', 'Vozes dos robôs', pct)}${this._row('audio.muteUnfocused', 'Silenciar fora da janela')}
+        ${this._row('audio.dynamic', 'Faixa dinâmica', (v) => ['Compacta (noturno)', 'Padrão', 'Ampla'][v])}
+        <h3>Acessibilidade</h3>
+        ${this._row('audio.onomato', 'Onomatopeias na tela', (v) => ['Desligadas', 'Só combate', 'Tudo'][v])}${this._row('audio.soundViz', 'Indicador visual de som (setas na borda)')}${this._row('audio.mono', 'Áudio mono')}${this._row('audio.softHighs', 'Suavizar agudos estridentes')}${this._row('audio.tinnitus', 'Zumbido depois de explosão perto')}
+        <p class="sh-hint">Todos os sons são gerados na hora pelo jogo. Use fone de ouvido para ouvir de onde vêm os passos e tiros.</p>`;
     else if (t === 'gfx')
       rows = `${this._row('gfx.renderScale', 'Escala de renderização', pct)}${this._row('gfx.maxDpr', 'Densidade máxima de pixels', (v) => `${v}x`)}${this._row('gfx.dynamicRes', 'Resolução dinâmica (abaixa se o FPS cair)')}${this._row('gfx.bloom', 'Brilho do neon (bloom)')}${this._row('gfx.rain', 'Chuva')}
         <p class="sh-hint">Distância de visão e qualidade da cidade entram com o estudo de iluminação.</p>`;
@@ -586,7 +588,16 @@ export class Shell {
       case 'seg': {
         const [obj, key] = a.dataset.bind.split('.');
         const v = a.dataset.v;
-        if (obj === 'create') this.createForm[key] = key === 'duration' && v !== 'custom' ? Number(v) : v;
+        if (obj === 'create') {
+          this.createForm[key] = key === 'duration' && v !== 'custom' ? Number(v) : v;
+          if (key === 'mode') delete this.createForm.scoreLimit;
+          // modo que não aceita o mapa ou a duração atual: troca pelo padrão e avisa
+          const { rules, notes } = fixCombo(this._createRules());
+          this.createNotes = notes;
+          if (rules.map !== this.createForm.map) this.createForm.map = rules.map;
+          if (rules.duration !== this._createRules().duration) this.createForm.duration = rules.duration;
+          if (rules.scoreLimit !== this._createRules().scoreLimit) this.createForm.scoreLimit = rules.scoreLimit;
+        }
         return this.render();
       }
       case 'cr-max':
@@ -595,9 +606,8 @@ export class Shell {
       case 'cr-go':
         return this._needChar(() => {
           const f = this.createForm;
-          const duration = f.duration === 'custom' ? Math.max(1, Math.min(120, Math.round(Number(f.custom) || 15))) : f.duration;
           const name = f.name.trim() || `Sala de ${this.store.activeProfile().name}`;
-          this._online({ create: { name, password: f.password, public: f.public, rules: { mode: 'deathmatch', duration, maxPlayers: f.maxPlayers, spectators: f.spectators } } }, `Criando ${name}`);
+          this._online({ create: { name, password: f.password, public: f.public, rules: this._createRules() } }, `Criando ${name}`);
         });
       case 'code-go': {
         const code = (this.codeForm?.code ?? '').trim().toUpperCase();

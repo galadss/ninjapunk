@@ -21,6 +21,7 @@
     "check:net": "node scripts/check-net.mjs",
     "check:mp": "node scripts/check-mp.mjs",
     "check:menus": "node scripts/check-menus.mjs",
+    "check:audio": "node scripts/check-audio.mjs",
     "menus": "node scripts/menu-shots.mjs",
     "app": "vite build && electron .",
     "dist:win": "vite build && electron-builder --win nsis --publish never"

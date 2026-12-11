@@ -7,6 +7,7 @@ import { Fighter, PARTS, SLOTS } from './fighter.js';
 // botão que segura a mira no ombro com arma de fogo (no controle, LT vira Mouse2)
 export const ADS_KEY = 'Mouse2';
 import { COLORS, CombatFx } from './fx.js';
+import { sfx } from '../../audio/bus.js';
 
 // Sistema de combate: lutadores (jogador local e bots, depois os jogadores remotos), golpes corpo a
 // corpo com combo leve/pesado, armas de fogo com munição física ou calor, escudo com parry, esquiva,
@@ -256,6 +257,7 @@ export class CombatSystem {
   }
 
   _partsBroken(a, keys) {
+    sfx.emit('partBroken', { a, keys });
     const top = a.chest(_v).clone().setY(_v.y + 0.9);
     for (const k of keys) {
       this.fx.number(top, `${PART_NAMES[k].toUpperCase()} DESTRUÍDO`, 'broke');
@@ -449,6 +451,7 @@ export class CombatSystem {
       a.chargeT = 0;
       a.railCharge = 0;
       setActiveWeapon(pl.rig, to);
+      sfx.emit('switch', { a, slot: to });
       if (a.local) this.hud?.flashSlot(to);
     }
     if (it.reload && f.slot !== 'melee') {
@@ -507,7 +510,10 @@ export class CombatSystem {
     if (a.dash) this._dashStep(a, dt);
     if (a.leap && a.leap.t > 0.25 && pl.onGround) {
       const fx = a.leap.fx;
-      if (fx.radius) this._nova(a, { ...fx, type: 'nova' });
+      if (fx.radius) {
+        this._nova(a, { ...fx, type: 'nova' });
+        sfx.emit('leapImpact', { a, r: fx.radius });
+      }
       a.leap = null;
     } else if (a.leap) a.leap.t += dt;
     if (f.has('hover') && !pl.onGround && pl.velocity.y < 0) pl.velocity.y += 26 * dt;
@@ -606,6 +612,7 @@ export class CombatSystem {
     const anim = type === 'heavy' ? (w.kind === 'spear' ? 'thrust' : 'heavy') : anims[a.combo - 1];
     const dur = type === 'heavy' ? base * 1.6 : base;
     a.atk = { type, step: a.combo, anim, t: 0, dur, hitAt: dur * (type === 'heavy' ? 0.6 : 0.5), hit: false };
+    sfx.emit('melee', { a, type, kind: w.kind, id: w.id, step: a.combo });
     a.faceT = 0.6;
     if (w.id === 'tessen' && type === 'light') f.deflectT = dur * 0.8;
     // pequeno avanço no golpe
@@ -690,6 +697,7 @@ export class CombatSystem {
     }
     if (w.mech === 'spin' && g.spin < w.spinUp) return;
     if (!f.canFire()) {
+      if (it.attackPressed && (g.mag === 0 || g.overheated)) sfx.emit('dry', { a });
       if (a.local && g.mag === 0 && g.reserve <= 0 && it.attackPressed) this.hud?.toast('SEM MUNIÇÃO');
       return;
     }
@@ -723,6 +731,7 @@ export class CombatSystem {
     const w = f.weapon();
     const g = f.gun();
     const m = f.consumeShot() * mult;
+    sfx.emit('fire', { a, w, mult });
     a.pose.kick(w.size === 'large' ? 0.6 : 1);
     if (a.local) this.gamepad?.vibrate(w.size === 'large' ? 0.5 : 0.25, 50);
     f.stealthT = 0;
@@ -932,6 +941,7 @@ export class CombatSystem {
         if (_p1.y < gy) hp.y = gy + 0.05;
         if (p.bounces > 0 && !o.flame) {
           p.bounces--;
+          if (!o.bounceAll || p.vel.lengthSq() > 25) sfx.emit('bounce', { at: hp });
           p.vel.reflect(normal);
           if (o.bounceAll) p.vel.multiplyScalar(0.55);
           p.dmg *= p.bounceMul;
@@ -947,6 +957,7 @@ export class CombatSystem {
         else if (o.vortex) this._vortex(p, hp);
         else if (o.puddle) this._zone(p.owner, hp, { radius: 2.5, dur: 4, dps: 8, burn: 1 }, COLORS.fire);
         else if (!o.flame) this.fx.burst(hp, 0.35, p.color, 0.18);
+        if (!p.aoe && !o.flame && !o.puddle) sfx.emit('impact', { at: hp, size: p.size, energy: !!o.weapon?.energy });
         ps.splice(i, 1);
         continue;
       }
@@ -1040,6 +1051,7 @@ export class CombatSystem {
 
   _explode(p, at) {
     const r = p.aoe;
+    sfx.emit('explode', { at: at.clone(), r, owner: p.owner });
     this.fx.burst(at, r, p.o.color === COLORS.shock ? COLORS.shock : COLORS.fire, 0.45, 0.8);
     this.fx.ring(at, r * 1.1, COLORS.fire, 0.4);
     for (const a of this.actors) {
@@ -1057,6 +1069,7 @@ export class CombatSystem {
   }
 
   _vortex(p, at) {
+    sfx.emit('vortex', { at: at.clone() });
     this.entities.push({ type: 'vortex', position: at.clone(), t: 0, dur: 0.9, owner: p.owner, radius: p.aoe, dmg: p.dmg });
     this.fx.zone(at.clone().setY(at.y - 1), p.aoe, COLORS.shock, 0.9, { height: 2, alpha: 0.3, spin: 6 });
   }
@@ -1079,7 +1092,10 @@ export class CombatSystem {
     // multiplayer: dano em jogador remoto é decidido pela vítima (a máquina dela simula este mesmo
     // golpe/tiro e avisa); aqui só o retorno imediato para quem acertou
     if (tgt.remote) {
-      if (src?.local && !h.self && h.kind !== 'dot' && !tgt.fighter.dead) this.hud?.hitMarker(false, false);
+      if (src?.local && !h.self && h.kind !== 'dot' && !tgt.fighter.dead) {
+        this.hud?.hitMarker(false, false);
+        sfx.emit('hit', { src, tgt, h, r: null });
+      }
       return { dealt: 0 };
     }
     if (src && src !== tgt) {
@@ -1099,6 +1115,7 @@ export class CombatSystem {
     const f = tgt.fighter;
     h.part = this._hitZone(tgt, h, src);
     const r = f.takeHit(h);
+    if (h.kind !== 'dot') sfx.emit('hit', { src, tgt, h, r });
     if (r.partsBroken && !r.killed) this._partsBroken(tgt, r.partsBroken);
     tgt.chest(_v);
     const top = _v.clone().setY(_v.y + 0.7);
@@ -1144,6 +1161,7 @@ export class CombatSystem {
   }
 
   _onKill(src, tgt) {
+    sfx.emit('kill', { src, tgt });
     tgt.atk = null;
     tgt.lock = null;
     for (const o of this.actors) if (o.lock === tgt) o.lock = null;
@@ -1158,12 +1176,17 @@ export class CombatSystem {
   }
 
   _respawn(a) {
-    const p = this.findSpawn?.(a.local ? a.pos : this.local.pos, a.local ? 0 : 25, a.local ? 60 : 45) ?? a.spawnAt;
+    // online o servidor escolhe o ponto (longe de quem está vivo); sem ponto dele, perto de onde morreu
+    const sp = a.local ? this.net?.takeSpawn?.() : null;
+    const p = sp
+      ? new Vector3(sp.x, Math.max(sp.y, this.physics.floorAt(sp.x, sp.z, sp.y + 2).y) + 0.5, sp.z)
+      : (this.findSpawn?.(a.local ? a.pos : this.local.pos, a.local ? 0 : 25, a.local ? 60 : 45) ?? a.spawnAt);
     a.player.position.copy(p);
     a.player.velocity.set(0, 0, 0);
     a.player.cables.detachAll();
     a.fighter.respawn();
     this._resetKit(a);
+    sfx.emit('respawn', { a });
     a.player.group.visible = true;
   }
 
@@ -1197,6 +1220,7 @@ export class CombatSystem {
       f.cdMax[key] = ab.cd * f.stats.cooldown;
       f.cd[key] = f.cdMax[key];
       if (a.local) this.hud?.abilityUsed(key, ab.name);
+      sfx.emit('ability', { a, fx: ab.fx, key });
       return true;
     }
     return false;

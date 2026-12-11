@@ -6,6 +6,10 @@ import { BROKEN_TO_HEAD, Fighter, PARTS } from '../src/game/combat/fighter.js';
 import { PART_LISTS, SupplyDirector, applySupply, partInfo } from '../src/game/supply.js';
 import { World } from '../src/world/terrain/world.js';
 import { CONFIG } from '../src/config.js';
+import { DEFAULT_RULES, MODES, fixCombo, mapWarning, sanitizeRules } from '../src/game/matchRules.js';
+import { createDirector } from '../src/game/modes/director.js';
+import { isStreet, pickSpawn } from '../src/game/modes/spawn.js';
+import { mulberry32 } from '../src/core/prng.js';
 import { ATTR_BUDGET, computeStats, defaultProfile, pointsLeft, sanitizeProfile } from '../src/game/stats.js';
 
 let n = 0;
@@ -268,5 +272,67 @@ t('peças nos drops: lançamento traz peça, só troca segurando perto', () => {
   const dropped = [...sd.boxes.values()].filter((b) => b.kind === 'part');
   assert.ok(dropped.some((b) => p.look[b.part.slot] === b.part.id), 'quem cai larga uma peça dele');
   for (const [slot, list] of Object.entries(PART_LISTS)) assert.equal(list.length, 10, slot);
+});
+t('regras: modos e mapas não prontos voltam ao padrão, trocar de modo traz o limite dele', () => {
+  const r = sanitizeRules({ mode: 'ctf', map: 'small', duration: 999, maxPlayers: 99, scoreLimit: -3 });
+  assert.equal(r.mode, 'deathmatch');
+  assert.equal(r.map, 'infinite');
+  assert.equal(r.duration, DEFAULT_RULES.duration);
+  assert.equal(r.maxPlayers, 16);
+  assert.equal(r.scoreLimit, MODES.deathmatch.scoreLimit);
+  const kept = sanitizeRules({ scoreLimit: 12 }, r);
+  assert.equal(kept.scoreLimit, 12, 'mudança parcial mantém o resto');
+  assert.equal(sanitizeRules({ duration: 0 }, kept).duration, 0, 'mata-mata aceita sem fim');
+  assert.equal(sanitizeRules({ duration: 7 }).duration, 7, 'personalizado');
+});
+t('regras: combinações sem sentido são ajustadas com aviso', () => {
+  const br = fixCombo({ mode: 'br', map: 'infinite', duration: 0, maxPlayers: 8, scoreLimit: 0 });
+  assert.equal(br.rules.map, 'medium');
+  assert.equal(br.rules.duration, 10);
+  assert.equal(br.notes.length, 2);
+  const ctf = fixCombo({ mode: 'ctf', map: 'small', duration: 0, maxPlayers: 8, scoreLimit: 0 });
+  assert.equal(ctf.rules.scoreLimit, 3, 'rouba bandeira sem relógio precisa de limite');
+  assert.equal(fixCombo({ mode: 'deathmatch', map: 'large', duration: 5, maxPlayers: 8, scoreLimit: 30 }).notes.length, 0);
+  assert.ok(mapWarning({ map: 'small', maxPlayers: 16 }), 'muita gente no mapa pequeno avisa');
+  assert.equal(mapWarning({ map: 'infinite', maxPlayers: 16 }), '');
+});
+t('nascimento: rua, longe de quem está vivo, perto do grupo', () => {
+  const world = new World(1234);
+  const rng = mulberry32(7);
+  const others = [{ x: 0, z: 0 }, { x: 120, z: 30 }];
+  for (let i = 0; i < 10; i++) {
+    const p = pickSpawn(world, rng, { others });
+    assert.ok(isStreet(world.sample(p.x, p.z)), 'cai numa rua');
+    const d = Math.min(...others.map((o) => Math.hypot(o.x - p.x, o.z - p.z)));
+    assert.ok(d >= 150 && d <= 700, `distância ${Math.round(d)} m`);
+  }
+  const alone = pickSpawn(world, rng, { fallback: { x: 500, z: 500 } });
+  assert.ok(Math.hypot(alone.x - 500, alone.z - 500) <= 61, 'sozinho, perto de onde estava');
+});
+t('motor de modo: assistência, fim pelo limite, começo espalhado', () => {
+  const world = new World(99);
+  const d = createDirector({ world, seed: 99, rules: sanitizeRules({ scoreLimit: 2 }) });
+  d.onHurt('v', 'a', 60);
+  d.onHurt('v', 'b', 30);
+  d.onHurt('v', 'c', 10);
+  d.tick(1);
+  assert.deepEqual(d.onKill('v', 'a').assists, ['b'], 'b fez 30% e ganha assistência; c fez 10% e não');
+  d.onHurt('v', 'b', 50);
+  d.tick(11);
+  assert.deepEqual(d.onKill('v', 'a').assists, [], 'dano de mais de 10 s atrás não conta');
+  assert.equal(d.isOver([['a', 1, 0, 0]]), false);
+  assert.equal(d.isOver([['a', 2, 0, 0]]), true);
+  assert.equal(d.winner([['a', 2, 0, 0], ['b', 1, 0, 0]]), 'a');
+  const pts = d.spawnAll([{ id: 'a', x: 0, z: 0, alive: true }, { id: 'b', x: 10, z: 0, alive: true }, { id: 'c', x: NaN, z: NaN, alive: false }]);
+  assert.equal(pts.size, 3);
+  const arr = [...pts.values()];
+  for (let i = 0; i < arr.length; i++) for (let j = i + 1; j < arr.length; j++) assert.ok(Math.hypot(arr[i].x - arr[j].x, arr[i].z - arr[j].z) > 40, 'ninguém nasce em cima de ninguém');
+  assert.equal(d.state(), null, 'mata-mata não tem objetivo no mapa');
+  d.onHurt('w', 'b', 40);
+  d.onHurt('w', 'c', 60);
+  const d2 = createDirector({ world, seed: 99, rules: d.rules });
+  d2.load(JSON.parse(JSON.stringify(d.save())));
+  d2.tick(2);
+  assert.deepEqual(d2.onKill('w', 'c').assists, ['b'], 'troca de anfitrião mantém o dano recente');
 });
 console.log(`${n} testes ok`);
