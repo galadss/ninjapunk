@@ -293,7 +293,7 @@ export class Shell {
 
   // ---------- Multiplayer ----------
   _r_mp() {
-    return `${this._head('Multiplayer', 'servidor local (npm run server ou servidor.bat) · até 16 por sala')}
+    return `${this._head('Multiplayer', 'quem cria a sala hospeda a partida no próprio jogo · até 16 por sala')}
       <div class="sh-modes wide">
         <button class="sh-mode" data-act="mp-quick" data-autofocus><b>Partida rápida</b><small>entra na sala rápida com mais gente, ou abre uma</small></button>
         <button class="sh-mode" data-act="go" data-to="rooms"><b>Salas abertas</b><small>veja as salas públicas e escolha uma</small></button>
@@ -306,7 +306,7 @@ export class Shell {
     const r = this.rooms;
     let body;
     if (r.state === 'loading') body = `<div class="sh-note">procurando salas…</div>`;
-    else if (r.state === 'error') body = `<div class="sh-note err">${esc(r.error)}<br><small>O servidor está ligado? No PC: servidor.bat (ou npm run server).</small></div>`;
+    else if (r.state === 'error') body = `<div class="sh-note err">${esc(r.error)}<br><small>Confira a internet e tente atualizar de novo.</small></div>`;
     else if (!r.list.length) body = `<div class="sh-note">Nenhuma sala pública agora.<br><button class="sh-btn" data-act="go" data-to="create">Criar uma sala</button> <button class="sh-btn" data-act="mp-quick">Partida rápida</button></div>`;
     else
       body = `<table class="sh-table"><thead><tr><th>Sala</th><th>Modo</th><th>Jogadores</th><th>Estado</th><th></th></tr></thead><tbody>${r.list
@@ -315,7 +315,7 @@ export class Shell {
           <td><button class="sh-btn small" data-act="room-join" data-code="${esc(x.code)}" data-locked="${x.locked ? 1 : ''}" ${x.players >= x.max ? 'disabled' : ''}>${x.players >= x.max ? 'cheia' : 'Entrar'}</button></td></tr>`,
         )
         .join('')}</tbody></table>`;
-    return `${this._head('Salas abertas', 'salas públicas no servidor')}
+    return `${this._head('Salas abertas', 'salas públicas abertas agora')}
       <div class="sh-toolbar"><button class="sh-btn" data-act="rooms-refresh" data-autofocus>Atualizar</button><span>${r.state === 'ok' ? `${r.list.length} sala(s)` : ''}</span></div>
       <div class="sh-panel">${body}</div>`;
   }
@@ -340,7 +340,7 @@ export class Shell {
         <div class="fld"><span>Duração</span>${this._seg('create.duration', durs, f.duration)}
           ${f.duration === 'custom' ? `<label class="inline">minutos <input type="number" min="1" max="120" data-bind="create.custom" value="${f.custom}" /></label>` : ''}</div>
         <div class="fld"><span>Vagas</span><span class="row stepper"><button class="sh-btn small" data-act="cr-max" data-d="-1">−</button><output>${f.maxPlayers}</output><button class="sh-btn small" data-act="cr-max" data-d="1">+</button></span></div>
-        <p class="sh-hint">Outros modos e tamanhos de mapa chegam junto com as regras novas no servidor. A cidade da sala é a mesma desta tela.</p>
+        <p class="sh-hint">Outros modos e tamanhos de mapa chegam numa próxima etapa. A cidade da sala é a mesma desta tela.</p>
         <button class="sh-btn primary big" data-act="cr-go">Criar e entrar</button>
       </div>`;
   }
@@ -430,7 +430,7 @@ export class Shell {
   }
 
   connecting(text, onCancel) {
-    this._modal(`<div class="spinner"></div><h2>${esc(text)}</h2><p class="mstatus">conectando ao servidor…</p><div class="acts"><button class="sh-btn" data-act="modal-cancel" data-autofocus>Cancelar</button></div>`, { cancel: onCancel });
+    this._modal(`<div class="spinner"></div><h2>${esc(text)}</h2><p class="mstatus">conectando…</p><div class="acts"><button class="sh-btn" data-act="modal-cancel" data-autofocus>Cancelar</button></div>`, { cancel: onCancel });
   }
 
   _modal(html, handlers) {
