@@ -149,6 +149,7 @@ button.sh-mode:hover, button.sh-mode:focus { border-color: var(--m); background:
 .sh-seg button:disabled { opacity: 0.4; cursor: default !important; }
 .sh-seg button i { display: block; font-style: normal; font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--y); }
 .sh-hint { color: var(--dim); font-size: 13px; margin: 4px 0; }
+.sh-hint.warn { color: #ffb347; }
 
 /* opções */
 .sh-tabs { display: flex; gap: 4px; margin-bottom: 12px; max-width: 980px; }

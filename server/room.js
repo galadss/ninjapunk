@@ -2,19 +2,22 @@
 // entregue por um adaptador (server/node.js usa o pacote ws; o deploy no Vercel terá outro).
 // O servidor guarda o último estado de cada jogador, junta as mensagens num tick de 20 Hz,
 // confere o básico (velocidade, distância de acerto, ritmo), cuida do placar, do ciclo da partida,
-// do anfitrião, da vaga reservada para quem caiu e das caixas de suprimento.
+// do anfitrião, da vaga reservada para quem caiu e das caixas de suprimento. As regras do modo
+// (onde nascer, assistência, fim da partida, objetivo) ficam no motor de modo (src/game/modes).
 import { CONFIG } from '../src/config.js';
 import { World } from '../src/world/terrain/world.js';
 import { SupplyDirector } from '../src/game/supply.js';
 import { hashString } from '../src/core/prng.js';
 import { sanitizeProfile } from '../src/game/stats.js';
 import { COUNTDOWN, PHASE, RESULTS, sanitizeRules } from '../src/game/matchRules.js';
+import { createDirector } from '../src/game/modes/director.js';
 import { MAX_PLAYERS, PROTO, RECONNECT_GRACE, SPEC_EVERY, TICK_HZ, mergeIntent, shortCode, unpackState, worldGen } from '../src/net/protocol.js';
 
 const GEN = worldGen(CONFIG);
 const MAX_SPEED = 140; // m/s: acima disso entre dois estados é teletransporte (renascer é liberado)
 const HIT_RANGE = 260; // m: dano vindo de alguém mais longe que isso é recusado
 const MAX_DMG = 400; // por mensagem
+const KILL_GAP = 3; // s entre duas mortes do mesmo jogador
 const MSG_RATE = 90; // mensagens por segundo por conexão (o resto é descartado)
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
 const SPEC_ALLOWED = new Set(['ping', 'list', 'join', 'leave', 'create', 'chat']); // o que um espectador pode mandar
@@ -32,6 +35,7 @@ class Client {
     this.pending = []; // mensagens s desde o último tick
     this.kills = 0;
     this.deaths = 0;
+    this.assists = 0;
     this.joinedAt = 0;
     this.away = false;
     this.awaySince = 0;
@@ -46,7 +50,7 @@ class Client {
     if (!this.away) this.conn?.send(o);
   }
   get pub() {
-    return { id: this.id, name: this.name, profile: this.profile, kills: this.kills, deaths: this.deaths, away: this.away };
+    return { id: this.id, name: this.name, profile: this.profile, kills: this.kills, deaths: this.deaths, assists: this.assists, away: this.away };
   }
 }
 
@@ -71,6 +75,8 @@ export class Room {
     this.time = 0;
     this.world = null;
     this.supply = null;
+    this.director = null;
+    this._modeSent = '';
     this.createdAt = Date.now();
   }
 
@@ -79,7 +85,7 @@ export class Room {
   }
 
   info() {
-    return { code: this.code, name: this.name, players: this.size, max: this.rules.maxPlayers, mode: this.rules.mode, locked: !!this.password, phase: this.phase, quick: this.quick, watch: this.rules.spectators, specs: this.spectators.size, maxSpecs: this.rules.maxSpectators };
+    return { code: this.code, name: this.name, players: this.size, max: this.rules.maxPlayers, mode: this.rules.mode, map: this.rules.map, locked: !!this.password, phase: this.phase, quick: this.quick, watch: this.rules.spectators, specs: this.spectators.size, maxSpecs: this.rules.maxSpectators };
   }
 
   timeLeft() {
@@ -94,8 +100,29 @@ export class Room {
     return { ...this.info(), seed: seedParam, gen: GEN, scale: CONFIG.worldScale, street: CONFIG.streetScale, gap: CONFIG.gapScale, rules: this.rules, host: this.host?.id ?? null, timeLeft: this.timeLeft() };
   }
 
+  // [id, abates, mortes, assistências], melhor primeiro
   scores() {
-    return [...this.clients.values()].map((c) => [c.id, c.kills, c.deaths]).sort((a, b) => b[1] - a[1] || a[2] - b[2]);
+    return [...this.clients.values()].map((c) => [c.id, c.kills, c.deaths, c.assists]).sort((a, b) => b[1] - a[1] || a[2] - b[2] || b[3] - a[3]);
+  }
+
+  // o que o motor de modo precisa saber de cada um
+  players() {
+    const out = [];
+    for (const c of this.clients.values()) {
+      const s = c.state;
+      out.push({ id: c.id, x: s?.x ?? NaN, z: s?.z ?? NaN, alive: !!s && !c.away && !(s.flags & 512), team: c.team ?? null });
+    }
+    return out;
+  }
+
+  _ensureSim() {
+    this.world ??= new World(this.seed);
+    this.supply ??= new SupplyDirector(this.world, this.seed, { scale: CONFIG.worldScale });
+    this.director ??= createDirector({ world: this.world, seed: this.seed, rules: this.rules });
+  }
+
+  _sendSpawn(c, p) {
+    if (p) c.send({ t: 'spawn', x: r1(p.x), y: r1(p.y), z: r1(p.z) });
   }
 
   // jogadores e espectadores (o snap dos espectadores vai à parte, em _specSnap)
@@ -120,8 +147,7 @@ export class Room {
   }
 
   addSpectator(c) {
-    this.world ??= new World(this.seed);
-    this.supply ??= new SupplyDirector(this.world, this.seed, { scale: CONFIG.worldScale });
+    this._ensureSim();
     c.room = this;
     c.spectator = true;
     c.state = null;
@@ -141,17 +167,20 @@ export class Room {
   }
 
   add(c) {
-    this.world ??= new World(this.seed);
-    this.supply ??= new SupplyDirector(this.world, this.seed, { scale: CONFIG.worldScale });
+    this._ensureSim();
     c.room = this;
     c.kills = 0;
     c.deaths = 0;
+    c.assists = 0;
     c.state = null;
     c.pending = [];
     c.joinedAt = this.time;
     c.respawnOk = this.time + 5;
     this.clients.set(c.id, c);
     this.host ??= c;
+    // quem chega nasce longe dos que já estão jogando (sozinho na sala, fica onde está)
+    const others = this.players().filter((p) => p.id !== c.id && p.alive);
+    const sp = others.length ? this.director.spawnFor(c.id, this.players()) : null;
     c.send({
       t: 'joined',
       room: this.describe(),
@@ -159,6 +188,8 @@ export class Room {
       players: [...this.clients.values()].filter((o) => o !== c).map((o) => o.pub),
       boxes: [...this.supply.boxes.values()],
       scores: this.scores(),
+      spawn: sp ? { x: r1(sp.x), y: r1(sp.y), z: r1(sp.z) } : undefined,
+      mode: this.director.state() ?? undefined,
     });
     this.broadcast({ t: 'player+', p: c.pub }, c);
     this._autoStart();
@@ -209,6 +240,7 @@ export class Room {
       players: [...this.clients.values()].filter((o) => o !== c).map((o) => o.pub),
       boxes: [...this.supply.boxes.values()],
       scores: this.scores(),
+      mode: this.director?.state() ?? undefined,
       resumed: true,
     });
     this.broadcast({ t: 'away', id: c.id, on: false }, c);
@@ -221,7 +253,8 @@ export class Room {
     return {
       code: this.code, name: this.name, password: this.password, rules: this.rules, isPublic: this.isPublic, quick: this.quick, seed: this.seedName,
       phase: this.phase, phaseT: this.phaseT, time: this.time, host: this.host?.id ?? null,
-      clients: [...this.clients.values()].map((c) => ({ id: c.id, h: c.tokenHash, name: c.name, profile: c.profile, kills: c.kills, deaths: c.deaths, joinedAt: c.joinedAt })),
+      mode: this.director?.save() ?? null, // dano recente (assistências) e o que o modo lembra
+      clients: [...this.clients.values()].map((c) => ({ id: c.id, h: c.tokenHash, name: c.name, profile: c.profile, kills: c.kills, deaths: c.deaths, assists: c.assists, joinedAt: c.joinedAt })),
     };
   }
 
@@ -272,24 +305,35 @@ export class Room {
           c.flags++;
           return;
         }
+        this.director?.onHurt(c.id, src?.id ?? null, dmg);
         this.broadcast({ t: 'hurt', id: c.id, by: src?.id ?? null, dmg: Math.round(dmg), crit: !!m.crit, kind: clean(m.kind, 8), parried: !!m.parried, blocked: !!m.blocked, broke: !!m.broke }, c);
         return;
       }
       case 'kill': {
+        // uma morte por vida: renascer leva 4 s ou mais, então um segundo aviso antes disso é repetido (ou falso)
+        if (this.time - (c.lastKillT ?? -1e9) < KILL_GAP) return;
+        c.lastKillT = this.time;
         const src = m.by && m.by !== c.id ? this.clients.get(m.by) : null;
         const counts = this.phase === PHASE.match || (this.quick && this.phase !== PHASE.results);
+        const { assists } = this.director.onKill(c.id, src?.id ?? null);
         if (counts) {
           c.deaths++;
           if (src) src.kills++;
+          for (const id of assists) {
+            const a = this.clients.get(id);
+            if (a) a.assists++;
+          }
         }
         c.respawnOk = this.time + 8;
         const score = this.scores();
-        this.broadcast({ t: 'kill', id: c.id, by: src?.id ?? null, score });
+        this.broadcast({ t: 'kill', id: c.id, by: src?.id ?? null, score, assists: assists.length ? assists : undefined });
+        // o servidor escolhe onde a vítima renasce (longe de quem está vivo); o cliente usa quando o tempo de morte acabar
+        this._sendSpawn(c, this.director.spawnFor(c.id, this.players()));
         if (c.state) {
           this.supply.dropLoot(c.state.x, c.state.z, c.profile);
           this._supplyFlush();
         }
-        if (counts && this.rules.scoreLimit > 0 && src && src.kills >= this.rules.scoreLimit) this._setPhase(PHASE.results);
+        if (counts && this.phase === PHASE.match && this.director.isOver(score)) this._setPhase(PHASE.results);
         return;
       }
       case 'fx': {
@@ -326,7 +370,8 @@ export class Room {
         return;
       case 'rules':
         if (c === this.host && this.phase === PHASE.warmup) {
-          this.rules = sanitizeRules({ ...this.rules, ...m.rules });
+          this.rules = sanitizeRules(m.rules ?? {}, this.rules);
+          this.director?.setRules(this.rules);
           this.broadcast({ t: 'room', room: this.describe() });
         }
         return;
@@ -346,6 +391,7 @@ export class Room {
     this._prevTime = this.time;
     this.time += dt;
     this.phaseT += dt;
+    this.director?.tick(dt);
     // vagas reservadas que venceram
     for (const c of [...this.clients.values()]) if (c.away && this.time - c.awaySince > RECONNECT_GRACE) {
       this.remove(c, 'timeout');
@@ -368,6 +414,19 @@ export class Room {
     const ev = this.supply ? this.supply.update(dt, pos) : [];
     if (ev.length) this.broadcast({ t: 'supply', ev: ev.map(slimEvent) });
     this._phaseTick();
+    this._modeTick();
+  }
+
+  // estado do objetivo (zona, colina, núcleos...): manda quando muda e a cada 1 s
+  _modeTick() {
+    const st = this.director?.state();
+    if (!st) return;
+    const key = JSON.stringify(st);
+    const sec = Math.floor(this.time) !== Math.floor(this._prevTime ?? 0);
+    if (key !== this._modeSent || sec) {
+      this._modeSent = key;
+      this.broadcast({ t: 'mode', s: st });
+    }
   }
 
   // espectadores: a cada SPEC_EVERY ticks, só o estado mais novo de cada jogador e as intenções
@@ -423,17 +482,29 @@ export class Room {
   _setPhase(ph) {
     this.phase = ph;
     this.phaseT = 0;
-    const msg = { t: 'match', state: ph, timeLeft: this.timeLeft(), scores: this.scores() };
-    if (ph === PHASE.match) for (const c of this.clients.values()) c.kills = c.deaths = 0;
-    if (ph === PHASE.results) {
-      const best = this.scores()[0];
-      msg.winner = best ? best[0] : null;
+    const msg = { t: 'match', state: ph, timeLeft: this.timeLeft(), scores: this.scores(), mode: this.rules.mode };
+    if (ph === PHASE.match) {
+      for (const c of this.clients.values()) c.kills = c.deaths = c.assists = 0;
+      // todos renascem espalhados: o ponto de cada um chega antes do aviso da partida
+      if (this.director) {
+        this.director.reset();
+        const pts = this.director.spawnAll(this.players().filter((p) => !this.clients.get(p.id)?.away));
+        for (const [id, p] of pts) {
+          const c = this.clients.get(id);
+          if (c) {
+            c.respawnOk = this.time + 5;
+            this._sendSpawn(c, p);
+          }
+        }
+      }
     }
+    if (ph === PHASE.results) msg.winner = this.director ? this.director.winner(this.scores()) : (this.scores()[0]?.[0] ?? null);
     msg.scores = this.scores();
     this.broadcast(msg);
   }
 }
 
+const r1 = (v) => Math.round(v * 10) / 10;
 const slimEvent = (e) => ({ type: e.type, by: e.by ?? undefined, box: { id: e.box.id, kind: e.box.kind, part: e.box.part, x: Math.round(e.box.x * 100) / 100, z: Math.round(e.box.z * 100) / 100, fall: e.box.fall, ttl: e.box.ttl } });
 
 // ---------- servidor (todas as salas) ----------
@@ -530,11 +601,11 @@ export class GameServer {
   // continua a partida de outro anfitrião: todos voltam como "caiu" e retomam a vaga pelo token
   restore(snap) {
     const r = new Room(this, { code: snap.code, name: snap.name, password: snap.password, rules: snap.rules, isPublic: snap.isPublic, quick: snap.quick, seed: snap.seed });
-    r.world = new World(r.seed);
-    r.supply = new SupplyDirector(r.world, r.seed, { scale: CONFIG.worldScale });
+    r._ensureSim();
     r.phase = snap.phase ?? PHASE.warmup;
     r.phaseT = Number(snap.phaseT) || 0;
     r.time = Number(snap.time) || 0;
+    if (snap.mode) r.director.load(snap.mode);
     r.createdAt = Date.now() + 60000; // não some enquanto todos estão voltando
     for (const s of snap.clients ?? []) {
       const c = new Client(null, String(s.id), null);
@@ -543,6 +614,7 @@ export class GameServer {
       c.profile = sanitizeProfile(s.profile);
       c.kills = s.kills | 0;
       c.deaths = s.deaths | 0;
+      c.assists = s.assists | 0;
       c.joinedAt = Number(s.joinedAt) || 0;
       c.room = r;
       c.away = true;
