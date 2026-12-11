@@ -269,6 +269,8 @@ export class Spectator {
     this.elJoy = el.querySelector('.sp-joy');
     this.elKnob = el.querySelector('.sp-joy i');
     this.elModeBtn = el.querySelector('.sp-touch [data-act="mode"]');
+    // sem API de tela cheia (alguns navegadores de celular), o botão não aparece, como no menu
+    if (!window.__NP_ELECTRON?.fullscreen && !document.fullscreenEnabled) el.querySelector('.sp-touch [data-act="fs"]').hidden = true;
     if (!document.getElementById('spechud-css')) {
       const st = document.createElement('style');
       st.id = 'spechud-css';
