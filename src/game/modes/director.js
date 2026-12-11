@@ -3,11 +3,12 @@
 // assistências) e pergunta ao motor: onde essa pessoa nasce, esse abate conta, quem tem assistência,
 // a partida acabou, quem venceu. Cada modo novo entra aqui com a mesma interface.
 //
-// players: [{ id, x, z, alive, team? }] (posições do último estado recebido)
+// players: [{ id, x, y, z, alive, team? }] (posições do último estado recebido)
 import { mulberry32 } from '../../core/prng.js';
 import { MODES } from '../matchRules.js';
 import { pickSpawn, spawnGroup, streetNear } from './spawn.js';
 import { ARENA, arenaFor, outside } from './arena.js';
+import { HILL, onHill, pickRoof } from './hill.js';
 
 export const ASSIST = { window: 10, share: 0.25 }; // s; fração do dano na vítima
 
@@ -176,7 +177,122 @@ export class Duos extends ModeDirector {
   }
 }
 
-const BY_MODE = { deathmatch: Deathmatch, duos: Duos };
+// Rei da montanha: uma colina (zona de 15 m) num telhado alto. Quem está sozinho nela ganha
+// 1 ponto por segundo; com dois ou mais, ninguém pontua. A cada 90 s ela muda de lugar, avisada
+// 15 s antes. Vence quem chega aos pontos do limite (120).
+export class KingOfHill extends ModeDirector {
+  constructor(opts) {
+    super(opts);
+    this.pts = new Map(); // id -> pontos (com fração)
+    this.hill = null;
+    this.next = null;
+    this.hillT = 0; // s desde que a colina atual apareceu
+    this.holder = null;
+    this.contested = false;
+    this.events = []; // { type: 'announce', hill } para a sala (lançamento aéreo perto da próxima)
+  }
+
+  reset() {
+    super.reset();
+    this.pts.clear();
+    this.hill = null;
+    this.next = null;
+    this.hillT = 0;
+  }
+
+  setRules(rules) {
+    const mapChanged = rules.map !== this.rules.map;
+    super.setRules(rules);
+    if (mapChanged) this.hill = this.next = null;
+  }
+
+  _center(players) {
+    if (this.arena) return this.arena;
+    const pos = players.filter((p) => Number.isFinite(p.x));
+    if (!pos.length) return { x: 0, z: 0 };
+    return { x: pos.reduce((s, p) => s + p.x, 0) / pos.length, z: pos.reduce((s, p) => s + p.z, 0) / pos.length };
+  }
+
+  _pick(players, from) {
+    const accept = this.arena ? (x, z) => this.inside(x, z, 120) : null;
+    // mapa finito: a próxima fica a 300-700 m da atual; infinito: em volta do grupo (sem fugir dele)
+    const c = from && this.arena ? from : this._center(players);
+    const ring = from ? (this.arena ? HILL.ring : [150, 450]) : HILL.first;
+    return pickRoof(this.seed, this.rng, c.x, c.z, ring, accept) ?? pickRoof(this.seed, this.rng, c.x, c.z, [0, 700], accept);
+  }
+
+  // chamado pela sala a cada tick com as posições; scoring só vale durante a partida
+  step(players, dt, scoring) {
+    if (!this.hill) {
+      this.hill = this._pick(players, null);
+      this.hillT = 0;
+      if (!this.hill) return;
+    }
+    this.hillT += dt;
+    if (!this.next && this.hillT >= HILL.period - HILL.warn) {
+      this.next = this._pick(players, this.hill);
+      if (this.next) this.events.push({ type: 'announce', hill: this.next });
+    }
+    if (this.hillT >= HILL.period) {
+      this.hill = this.next ?? this._pick(players, this.hill) ?? this.hill;
+      this.next = null;
+      this.hillT = 0;
+    }
+    const inside = players.filter((p) => p.alive && Number.isFinite(p.y) && onHill(this.hill, p.x, p.y, p.z));
+    this.contested = inside.length > 1;
+    this.holder = inside.length === 1 ? inside[0].id : null;
+    if (scoring && this.holder) this.pts.set(this.holder, (this.pts.get(this.holder) ?? 0) + dt);
+  }
+
+  points(id) {
+    return Math.floor(this.pts.get(id) ?? 0);
+  }
+
+  _ranking(players) {
+    const ids = new Set([...players.map((p) => p.id), ...this.pts.keys()]);
+    return [...ids].map((id) => [id, this.points(id)]).sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+  }
+
+  isOver(_scores, players = []) {
+    const lim = this.rules.scoreLimit;
+    const top = this._ranking(players)[0];
+    return lim > 0 && !!top && top[1] >= lim;
+  }
+
+  winner(_scores, players = []) {
+    const top = this._ranking(players)[0];
+    return top && top[1] > 0 ? top[0] : null;
+  }
+
+  state(players = []) {
+    if (!this.hill) return null;
+    return {
+      hill: this.hill,
+      next: this.next,
+      left: Math.max(0, Math.ceil(HILL.period - this.hillT)),
+      holder: this.holder,
+      contested: this.contested,
+      pts: this._ranking(players).filter(([, p]) => p > 0),
+    };
+  }
+
+  save() {
+    return { ...super.save(), koth: { pts: [...this.pts], hill: this.hill, next: this.next, hillT: this.hillT } };
+  }
+
+  load(o) {
+    super.load(o);
+    const k = o?.koth;
+    if (!k) return;
+    this.pts = new Map((Array.isArray(k.pts) ? k.pts : []).map(([id, p]) => [String(id), Number(p) || 0]));
+    const ok = (h) => (h && [h.x, h.y, h.z].every(Number.isFinite) ? { x: h.x, y: h.y, z: h.z, r: HILL.r } : null);
+    this.hill = ok(k.hill);
+    this.next = ok(k.next);
+    this.hillT = Number(k.hillT) || 0;
+  }
+}
+
+const BY_MODE = { deathmatch: Deathmatch, duos: Duos, koth: KingOfHill };
 
 // times da sala: completa a dupla incompleta mais antiga, senão abre outra (d1, d2, ...).
 // teams: Map id -> time (só quem já tem); devolve o time para `id`

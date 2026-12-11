@@ -181,6 +181,27 @@ export class Minimap {
       ctx.stroke();
       ctx.shadowBlur = 0;
     }
+    // Rei da montanha: a colina (dourada) e a próxima (piscando)
+    const ob = this.objective;
+    if (ob?.hill) {
+      const blink = Math.sin(performance.now() / 120) > 0;
+      const mark = (h, color) => {
+        const r = Math.max(h.r, (big ? 7 : 6) / k);
+        ctx.strokeStyle = ctx.fillStyle = color;
+        ctx.lineWidth = (big ? 3 : 2.5) / k;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.arc(h.x, h.z, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 0.35;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.shadowBlur = 0;
+      };
+      mark(ob.hill, ob.contested ? '#ff2050' : '#ffc23a');
+      if (ob.next && blink) mark(ob.next, '#ff2bd6');
+    }
     // trilha
     const path = hunt.path;
     if (hunt.target && path.length >= 4) {
@@ -203,8 +224,9 @@ export class Minimap {
     this.actors.forEach((a, i) => {
       if (a.fighter.dead) return;
       const hunted = hunt.target === a;
-      const r = (hunted ? 6 : 4.2) / k;
-      ctx.fillStyle = hunted ? '#ff2bd6' : a.ally ? '#00e5ff' : '#ff3050';
+      const king = !!this.objective?.holder && a.netId === this.objective.holder; // quem está na colina fica marcado
+      const r = (hunted || king ? 6 : 4.2) / k;
+      ctx.fillStyle = hunted ? '#ff2bd6' : king ? '#ffc23a' : a.ally ? '#00e5ff' : '#ff3050';
       ctx.beginPath();
       ctx.arc(a.pos.x, a.pos.z, r, 0, Math.PI * 2);
       ctx.fill();

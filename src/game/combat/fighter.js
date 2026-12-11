@@ -423,7 +423,7 @@ export class Fighter {
         this.shieldLock = SHIELD.brokenLock;
       }
     } else if (this.shieldLock <= 0) {
-      this.shield = Math.min(1, this.shield + (this.inCombat ? SHIELD.regenCombat : SHIELD.regenIdle) * dt);
+      this.shield = Math.min(1, this.shield + (this.inCombat ? SHIELD.regenCombat : SHIELD.regenIdle) * (this.regenMul ?? 1) * dt);
     }
 
     // armas: cadência, calor, recarga

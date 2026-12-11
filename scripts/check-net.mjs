@@ -249,6 +249,34 @@ ok(jq2?.team === 'd1' && jq3?.team === 'd1', 'trocar de sala não leva o time an
 Q2.ws.close();
 for (const q of Q) q.ws.close();
 
+// rei da montanha: a colina chega no estado do modo, quem fica sozinho nela pontua
+const K = ['India', 'Juliet'].map((n) => client(n));
+await Promise.all(K.map((k) => k.ready));
+await Promise.all(K.map((k) => k.wait('welcome')));
+K[0].send({ t: 'create', name: 'Colina', rules: { mode: 'koth', map: 'small', autoStart: false } });
+const jk = await K[0].wait('joined');
+K[1].send({ t: 'join', code: jk.room.code });
+await K[1].wait('joined');
+const km = await K[1].wait('mode', (m) => m.s?.hill, 4000);
+const hill = km?.s.hill;
+ok(jk?.room.rules.mode === 'koth' && hill && hill.y > 50 && Math.hypot(hill.x - jk.room.arena.x, hill.z - jk.room.arena.z) < jk.room.arena.r, 'sala do rei da montanha mostra a colina num telhado', JSON.stringify(hill));
+K[0].send({ t: 'start' });
+await K[0].wait('match', (m) => m.state === 'match', 11000);
+const kfar = state(hill.x + 300, hill.z);
+for (let i = 0; i < 50; i++) {
+  K[0].send({ t: 's', d: [hill.x + 1, hill.y + 0.2, hill.z, ...state(0, 0).slice(3)] });
+  K[1].send({ t: 's', d: [kfar[0], 0, kfar[2], ...kfar.slice(3)] });
+  await sleep(60);
+}
+const kp = await K[1].wait('mode', (m) => m.s?.pts?.[0]?.[0] === K[0].id && m.s.pts[0][1] >= 2, 2500);
+ok(kp && kp.s.holder === K[0].id, 'sozinho na colina pontua e aparece como rei', JSON.stringify(kp?.s.pts));
+const kroom = srv.game.rooms.get(jk.room.code);
+kroom._setPhase('warmup');
+K[1].inbox.length = 0;
+K[0].send({ t: 'rules', rules: { mode: 'deathmatch' } });
+ok(!!(await K[1].wait('mode', (m) => m.s === null, 2000)), 'trocar para mata-mata apaga a colina nos clientes');
+for (const k of K) k.ws.close();
+
 for (const c of [A, B2, C, S1]) c.ws.close();
 await srv.close();
 console.log(fails ? `\n${fails} falha(s)` : '\n✓ servidor multiplayer ok');

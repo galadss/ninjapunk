@@ -111,7 +111,7 @@ export class Room {
     const out = [];
     for (const c of this.clients.values()) {
       const s = c.state;
-      out.push({ id: c.id, x: s?.x ?? NaN, z: s?.z ?? NaN, alive: !!s && !c.away && !(s.flags & 512), team: c.team ?? null });
+      out.push({ id: c.id, x: s?.x ?? NaN, y: s?.y ?? NaN, z: s?.z ?? NaN, alive: !!s && !c.away && !(s.flags & 512), team: c.team ?? null });
     }
     return out;
   }
@@ -427,6 +427,7 @@ export class Room {
     const ev = this.supply ? this.supply.update(dt, pos) : [];
     if (ev.length) this.broadcast({ t: 'supply', ev: ev.map(slimEvent) });
     this._phaseTick();
+    this._objectiveTick(dt);
     this._modeTick();
   }
 
@@ -451,10 +452,31 @@ export class Room {
     if (announce && list.map((c) => c.team).join() !== before) this.broadcast({ t: 'teams', teams: Object.fromEntries(list.map((c) => [c.id, c.team])) });
   }
 
+  // modos com objetivo no mapa (colina...): o motor anda com as posições; pontos só valem na partida
+  _objectiveTick(dt) {
+    const d = this.director;
+    if (!d?.step) return;
+    const players = this.players();
+    d.step(players, dt, this.phase === PHASE.match);
+    for (const e of d.events.splice(0)) {
+      // colina nova anunciada: um lançamento aéreo cai perto dela, para quem chegar primeiro
+      if (e.type === 'announce' && this.supply) {
+        this.supply._airdrop(e.hill);
+        this._supplyFlush();
+      }
+    }
+    if (this.phase === PHASE.match && d.isOver(this.scores(), players)) this._setPhase(PHASE.results);
+  }
+
   // estado do objetivo (zona, colina, núcleos...): manda quando muda e a cada 1 s
   _modeTick() {
     const st = this.director?.state(this.players(), this.scores());
-    if (!st) return;
+    if (!st) {
+      // trocou para um modo sem objetivo: avisa para os clientes apagarem a colina
+      if (this._modeSent) this.broadcast({ t: 'mode', s: null });
+      this._modeSent = null;
+      return;
+    }
     const key = JSON.stringify(st);
     const sec = Math.floor(this.time) !== Math.floor(this._prevTime ?? 0);
     if (key !== this._modeSent || sec) {
