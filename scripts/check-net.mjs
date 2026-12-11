@@ -1,6 +1,6 @@
 // Teste do servidor multiplayer sem navegador: sobe o servidor numa porta livre e conecta clientes
 // WebSocket falsos. Confere entrada rápida, estados repassados, acerto, morte e placar, caixas,
-// anfitrião que sai, reconexão com a vaga reservada, senha e sala cheia.
+// anfitrião que sai, reconexão com a vaga reservada, senha, sala cheia e espectadores.
 import WebSocket from 'ws';
 import { startServer } from '../server/node.js';
 import { PROTO, worldGen } from '../src/net/protocol.js';
@@ -98,6 +98,8 @@ const k = await A.wait('kill', (m) => m.id === B.id);
 ok(k && k.by === A.id && Array.isArray(k.score), 'morte vira kill no placar', JSON.stringify(k?.score));
 const sp = await B.wait('spawn');
 const spd = sp ? Math.hypot(sp.x - 5, sp.z - 5) : -1;
+B.send({ t: 'kill', by: A.id });
+ok(!(await A.wait('kill', (m) => m.id === B.id, 400)), 'segunda morte logo em seguida é ignorada');
 ok(sp && spd >= 150 && spd <= 800, 'servidor escolhe onde a vítima renasce, longe de quem está vivo', `${Math.round(spd)} m`);
 B.send({ t: 'fx', to: A.id, stun: 0.7 });
 ok(!!(await A.wait('fx', (m) => m.from === B.id)), 'aparar atordoa o atacante (fx)');
@@ -134,6 +136,62 @@ ok((await B2.wait('error'))?.code === 'full', 'sala cheia recusa');
 A.send({ t: 'list' });
 const L = await A.wait('rooms');
 ok(L && L.rooms.length >= 1, 'lista de salas', JSON.stringify(L?.rooms.map((r) => [r.code, r.players, r.locked])));
+
+// espectadores: não ocupam vaga, não mandam nada que valha, recebem o snap a 10 Hz
+const S1 = client('Plateia1');
+const S2 = client('Plateia2');
+await Promise.all([S1.ready, S2.ready]);
+await Promise.all([S1.wait('welcome'), S2.wait('welcome')]);
+S1.send({ t: 'join', code: jc.room.code, spectate: true, password: 'errada' });
+ok((await S1.wait('error'))?.code === 'password', 'espectador com senha errada é recusado');
+S1.send({ t: 'join', code: jc.room.code, spectate: true, password: 'kage' });
+const js = await S1.wait('joined');
+ok(js && js.spectator && js.players.length === 2 && js.room.specs === 1, 'espectador entra na sala cheia sem ocupar vaga', `${js?.players.length} jogadores`);
+ok((await C.wait('watchers'))?.n === 1, 'jogadores ficam sabendo que alguém assiste');
+S2.send({ t: 'join', spectate: true });
+ok((await S2.wait('error'))?.code === 'notfound', 'assistir sem código só acha salas públicas para espectador');
+C.send({ t: 'rules', rules: { maxSpectators: 1 } });
+await C.wait('room');
+S2.send({ t: 'join', code: jc.room.code, spectate: true, password: 'kage' });
+ok((await S2.wait('error'))?.code === 'watchfull', 'limite de espectadores');
+C.send({ t: 'rules', rules: { spectators: 'off', maxSpectators: 8 } });
+await C.wait('room');
+S2.send({ t: 'join', code: jc.room.code, spectate: true, password: 'kage' });
+ok((await S2.wait('error'))?.code === 'nowatch', 'sala com espectadores desligados recusa');
+// o que o espectador manda de jogo é ignorado
+S1.send({ t: 's', d: state(1, 1) });
+S1.send({ t: 'kill', by: A.id });
+S1.send({ t: 'start' });
+ok(!(await A.wait('kill', (m) => m.id === S1.id, 300)) && !(await A.wait('snap', (m) => m.p[S1.id], 200)), 'estado e abate vindos do espectador são ignorados');
+S1.send({ t: 'chat', text: 'boa!' });
+const ch = await A.wait('chat', (m) => m.id === S1.id);
+ok(ch && ch.spec && ch.text === 'boa!', 'chat da plateia chega marcado');
+// snap dos espectadores: metade da frequência, um estado por jogador, apertos somados
+A.inbox.length = 0;
+C.inbox.length = 0;
+S1.inbox.length = 0;
+for (let i = 0; i < 8; i++) {
+  A.send({ t: 's', d: state(10 + i, 5), i: { h: 1, p: 1 }, ts: Date.now() });
+  await sleep(50);
+}
+await sleep(200);
+const cs = C.inbox.filter((m) => m.t === 'snap' && m.p[A.id]);
+const ss = S1.inbox.filter((m) => m.t === 'snap' && m.p[A.id]);
+const presses = ss.reduce((n, m) => n + m.p[A.id].reduce((k, e) => k + (e.i?.p ?? 0), 0), 0);
+const last = ss.at(-1)?.p[A.id].at(-1)?.d[0];
+ok(ss.length > 0 && ss.length <= Math.ceil(cs.length / 2) + 1 && ss.every((m) => m.p[A.id].length === 1), 'espectador recebe ~10 Hz com um estado por jogador', `${ss.length} snaps vs ${cs.length} do jogador`);
+ok(presses === 8 && last === 17, 'nenhum ataque se perde e o estado é o mais novo', `apertos ${presses}, x ${last}`);
+const room2 = srv.game.rooms.get(jc.room.code);
+ok(room2.info().players === 2 && room2.successors().every((id) => id !== S1.id), 'espectador fora das vagas e da sucessão');
+S1.send({ t: 'leave' });
+ok((await C.wait('watchers'))?.n === 0, 'espectador sai e a contagem volta a zero');
+C.send({ t: 'rules', rules: { spectators: 'link' } });
+await C.wait('room');
+S2.send({ t: 'join', code: jc.room.code, spectate: true, password: 'kage' });
+ok(!!(await S2.wait('joined', (m) => m.spectator)), 'espectador entra de novo com a regra "link"');
+await C.wait('watchers', (m) => m.n === 1);
+S2.ws.terminate();
+ok((await C.wait('watchers'))?.n === 0, 'queda do espectador não reserva vaga');
 C.send({ t: 'start' });
 ok(!!(await A.wait('match', (m) => m.state === 'countdown')), 'anfitrião inicia a partida');
 C.send({ t: 's', d: state(40, 40) });
@@ -144,7 +202,7 @@ const apart = sa && sc ? Math.hypot(sa.x - sc.x, sa.z - sc.z) : -1;
 ok(sa && sc && mA && mA.mode === 'deathmatch', 'partida começa com um ponto de nascer para cada um');
 ok(apart >= 60, 'os pontos do começo ficam separados', `${Math.round(apart)} m`);
 
-for (const c of [A, B2, C]) c.ws.close();
+for (const c of [A, B2, C, S1]) c.ws.close();
 await srv.close();
 console.log(fails ? `\n${fails} falha(s)` : '\n✓ servidor multiplayer ok');
 process.exit(fails ? 1 : 0);

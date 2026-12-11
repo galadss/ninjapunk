@@ -11,14 +11,16 @@ import { hashString } from '../src/core/prng.js';
 import { sanitizeProfile } from '../src/game/stats.js';
 import { COUNTDOWN, PHASE, RESULTS, sanitizeRules } from '../src/game/matchRules.js';
 import { createDirector } from '../src/game/modes/director.js';
-import { MAX_PLAYERS, PROTO, RECONNECT_GRACE, TICK_HZ, shortCode, unpackState, worldGen } from '../src/net/protocol.js';
+import { MAX_PLAYERS, PROTO, RECONNECT_GRACE, SPEC_EVERY, TICK_HZ, mergeIntent, shortCode, unpackState, worldGen } from '../src/net/protocol.js';
 
 const GEN = worldGen(CONFIG);
 const MAX_SPEED = 140; // m/s: acima disso entre dois estados é teletransporte (renascer é liberado)
 const HIT_RANGE = 260; // m: dano vindo de alguém mais longe que isso é recusado
 const MAX_DMG = 400; // por mensagem
+const KILL_GAP = 3; // s entre duas mortes do mesmo jogador
 const MSG_RATE = 90; // mensagens por segundo por conexão (o resto é descartado)
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
+const SPEC_ALLOWED = new Set(['ping', 'list', 'join', 'leave', 'create', 'chat']); // o que um espectador pode mandar
 
 class Client {
   constructor(conn, id, token) {
@@ -42,6 +44,7 @@ class Client {
     this.hurtBudget = 0;
     this.rate = { t: 0, n: 0 };
     this.flags = 0; // checagens que falharam (só registro)
+    this.spectator = false; // só assiste: não ocupa vaga, não manda estado
   }
   send(o) {
     if (!this.away) this.conn?.send(o);
@@ -63,6 +66,9 @@ export class Room {
     this.seedName = clean(seed, 32) || 'ninjapunk';
     this.seed = /^\d+$/.test(this.seedName) ? Number(this.seedName) >>> 0 : hashString(this.seedName); // igual ao main.js do cliente
     this.clients = new Map();
+    this.spectators = new Map(); // id -> Client (fora das vagas, da sucessão e das caixas)
+    this.specBuf = {}; // estados acumulados para o próximo snap dos espectadores
+    this.specTick = 0;
     this.host = null;
     this.phase = PHASE.warmup;
     this.phaseT = 0;
@@ -79,7 +85,7 @@ export class Room {
   }
 
   info() {
-    return { code: this.code, name: this.name, players: this.size, max: this.rules.maxPlayers, mode: this.rules.mode, map: this.rules.map, locked: !!this.password, phase: this.phase, quick: this.quick };
+    return { code: this.code, name: this.name, players: this.size, max: this.rules.maxPlayers, mode: this.rules.mode, map: this.rules.map, locked: !!this.password, phase: this.phase, quick: this.quick, watch: this.rules.spectators, specs: this.spectators.size, maxSpecs: this.rules.maxSpectators };
   }
 
   timeLeft() {
@@ -119,14 +125,45 @@ export class Room {
     if (p) c.send({ t: 'spawn', x: r1(p.x), y: r1(p.y), z: r1(p.z) });
   }
 
+  // jogadores e espectadores (o snap dos espectadores vai à parte, em _specSnap)
   broadcast(o, except = null) {
     for (const c of this.clients.values()) if (c !== except) c.send(o);
+    for (const c of this.spectators.values()) if (c !== except) c.send(o);
   }
 
   canJoin(c, password) {
     if (this.size >= Math.min(MAX_PLAYERS, this.rules.maxPlayers)) return 'full';
     if (this.password && password !== this.password) return 'password';
     return null;
+  }
+
+  // sala rápida/pública sem código só aceita espectador se estiver em 'public'
+  canWatch(c, password, byCode = true) {
+    const mode = this.rules.spectators;
+    if (mode === 'off' || (!byCode && mode !== 'public')) return 'nowatch';
+    if (this.spectators.size >= this.rules.maxSpectators) return 'watchfull';
+    if (this.password && password !== this.password) return 'password';
+    return null;
+  }
+
+  addSpectator(c) {
+    this._ensureSim();
+    c.room = this;
+    c.spectator = true;
+    c.state = null;
+    c.pending = [];
+    this.spectators.set(c.id, c);
+    c.send({
+      t: 'joined',
+      room: this.describe(),
+      you: c.id,
+      spectator: true,
+      players: [...this.clients.values()].map((o) => o.pub),
+      boxes: [...this.supply.boxes.values()],
+      scores: this.scores(),
+      match: { state: this.phase, timeLeft: this.timeLeft() },
+    });
+    this.broadcast({ t: 'watchers', n: this.spectators.size });
   }
 
   add(c) {
@@ -159,6 +196,13 @@ export class Room {
   }
 
   remove(c, reason = 'left') {
+    if (c.spectator) {
+      if (!this.spectators.delete(c.id)) return;
+      c.room = null;
+      c.spectator = false;
+      this.broadcast({ t: 'watchers', n: this.spectators.size });
+      return;
+    }
     if (!this.clients.delete(c.id)) return;
     c.room = null;
     this.broadcast({ t: 'player-', id: c.id, reason });
@@ -173,6 +217,12 @@ export class Room {
 
   // a conexão caiu: a vaga fica reservada por RECONNECT_GRACE s
   drop(c) {
+    if (c.spectator) {
+      // espectador não tem vaga para guardar: sai e esquece
+      this.remove(c, 'left');
+      this.server.forget(c);
+      return;
+    }
     c.away = true;
     c.awaySince = this.time;
     c.conn = null;
@@ -203,6 +253,7 @@ export class Room {
     return {
       code: this.code, name: this.name, password: this.password, rules: this.rules, isPublic: this.isPublic, quick: this.quick, seed: this.seedName,
       phase: this.phase, phaseT: this.phaseT, time: this.time, host: this.host?.id ?? null,
+      mode: this.director?.save() ?? null, // dano recente (assistências) e o que o modo lembra
       clients: [...this.clients.values()].map((c) => ({ id: c.id, h: c.tokenHash, name: c.name, profile: c.profile, kills: c.kills, deaths: c.deaths, assists: c.assists, joinedAt: c.joinedAt })),
     };
   }
@@ -214,6 +265,13 @@ export class Room {
 
   // ---------- mensagens do jogo ----------
   message(c, m) {
+    if (c.spectator) {
+      if (m.t === 'chat') {
+        const text = clean(m.text, 140);
+        if (text) this.broadcast({ t: 'chat', id: c.id, text, spec: true, name: c.name });
+      }
+      return; // estado, dano, caixas, regras: nada disso vale para quem só assiste
+    }
     switch (m.t) {
       case 's': {
         if (!Array.isArray(m.d) || m.d.length < 26) return;
@@ -252,6 +310,9 @@ export class Room {
         return;
       }
       case 'kill': {
+        // uma morte por vida: renascer leva 4 s ou mais, então um segundo aviso antes disso é repetido (ou falso)
+        if (this.time - (c.lastKillT ?? -1e9) < KILL_GAP) return;
+        c.lastKillT = this.time;
         const src = m.by && m.by !== c.id ? this.clients.get(m.by) : null;
         const counts = this.phase === PHASE.match || (this.quick && this.phase !== PHASE.results);
         const { assists } = this.director.onKill(c.id, src?.id ?? null);
@@ -345,7 +406,8 @@ export class Room {
       c.pending = [];
       any = true;
     }
-    if (any) this.broadcast({ t: 'snap', p });
+    if (any) for (const c of this.clients.values()) c.send({ t: 'snap', p });
+    this._specSnap(p);
     // caixas: só jogadores vivos e conectados ativam células
     const pos = [];
     for (const c of this.clients.values()) if (c.state && !c.away) pos.push({ x: c.state.x, z: c.state.z });
@@ -365,6 +427,35 @@ export class Room {
       this._modeSent = key;
       this.broadcast({ t: 'mode', s: st });
     }
+  }
+
+  // espectadores: a cada SPEC_EVERY ticks, só o estado mais novo de cada jogador e as intenções
+  // do intervalo somadas (golpes e habilidades não se perdem, a posição vem a 10 Hz)
+  _specSnap(p) {
+    if (!this.spectators.size) {
+      this.specBuf = {};
+      return;
+    }
+    for (const [id, list] of Object.entries(p)) {
+      let e = this.specBuf[id];
+      for (const m of list) {
+        e = { d: m.d, ts: m.ts, i: mergeIntent(e?.i, m.i) };
+      }
+      this.specBuf[id] = e;
+    }
+    if (++this.specTick < SPEC_EVERY) return;
+    this.specTick = 0;
+    const ids = Object.keys(this.specBuf);
+    if (!ids.length) return;
+    const out = {};
+    for (const id of ids) {
+      if (!this.clients.has(id)) continue;
+      const e = this.specBuf[id];
+      out[id] = [{ d: e.d, i: e.i, ts: e.ts }];
+    }
+    this.specBuf = {};
+    const msg = { t: 'snap', p: out };
+    for (const c of this.spectators.values()) c.send(msg);
   }
 
   _supplyFlush() {
@@ -449,7 +540,13 @@ export class GameServer {
   tick(dt) {
     for (const r of this.rooms.values()) {
       r.tick(dt);
-      if (r.size === 0 && Date.now() - r.createdAt > 5000) this.rooms.delete(r.code);
+      if (r.size === 0 && Date.now() - r.createdAt > 5000) {
+        for (const c of [...r.spectators.values()]) {
+          c.send({ t: 'error', code: 'closed', msg: 'A partida acabou' });
+          r.remove(c, 'closed');
+        }
+        this.rooms.delete(r.code);
+      }
     }
   }
 
@@ -474,6 +571,7 @@ export class GameServer {
         const now = Date.now();
         if (now - c.rate.t > 1000) c.rate = { t: now, n: 0 };
         if (++c.rate.n > MSG_RATE) return;
+        if (c.spectator && !SPEC_ALLOWED.has(m.t)) return;
         this._message(c, m);
       },
       close: () => {
@@ -507,6 +605,7 @@ export class GameServer {
     r.phase = snap.phase ?? PHASE.warmup;
     r.phaseT = Number(snap.phaseT) || 0;
     r.time = Number(snap.time) || 0;
+    if (snap.mode) r.director.load(snap.mode);
     r.createdAt = Date.now() + 60000; // não some enquanto todos estão voltando
     for (const s of snap.clients ?? []) {
       const c = new Client(null, String(s.id), null);
@@ -586,7 +685,8 @@ export class GameServer {
       }
       case 'join': {
         // já está nesta sala (reconectou e voltou para a vaga): não zera o placar
-        if (c.room && m.code && c.room.code === String(m.code).toUpperCase()) return;
+        if (c.room && m.code && c.room.code === String(m.code).toUpperCase() && !!m.spectate === c.spectator) return;
+        if (m.spectate) return this._watch(c, m);
         if (c.room) c.room.remove(c);
         let r = null;
         if (m.code) {
@@ -615,5 +715,25 @@ export class GameServer {
       default:
         if (c.room) c.room.message(c, m);
     }
+  }
+
+  // entrar só para assistir: por código (regra 'link' ou 'public') ou a pública com mais gente
+  _watch(c, m) {
+    if (c.room) c.room.remove(c);
+    let r = null;
+    if (m.code) {
+      r = this.rooms.get(String(m.code).toUpperCase());
+      if (!r) return c.send({ t: 'error', code: 'notfound', msg: 'Sala não encontrada' });
+    } else {
+      r = [...this.rooms.values()].filter((x) => x.size > 0 && !x.canWatch(c, '', false)).sort((a, b) => b.size - a.size)[0];
+      if (!r) return c.send({ t: 'error', code: 'notfound', msg: 'Nenhuma partida aberta para assistir' });
+    }
+    const why = r.canWatch(c, m.password ?? '', !!m.code);
+    if (why) {
+      const msg = { nowatch: 'Esta sala não aceita espectadores', watchfull: 'Limite de espectadores atingido', password: 'Senha errada' }[why];
+      return c.send({ t: 'error', code: why, msg });
+    }
+    r.addSpectator(c);
+    this.log(`${c.name} assiste a sala ${r.code} (${r.spectators.size} espectador(es))`);
   }
 }

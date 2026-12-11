@@ -21,6 +21,8 @@ export function createReflection(renderer, camera) {
   reflector.frustumCulled = false;
   reflector.renderOrder = -1000; // desenhado primeiro: atualiza a textura antes do terreno
   reflector.getReflectionCamera(camera).layers.set(LAYERS.WORLD);
+  const off = CONFIG.reflectionScale <= 0; // preset do celular: sem segunda renderização da cena
+  reflector.visible = !off;
 
   const inv = new Matrix4();
   const uniforms = {
@@ -36,7 +38,7 @@ export function createReflection(renderer, camera) {
     update(px, groundY, pz, dt) {
       planeY = planeY === null ? groundY : planeY + (groundY - planeY) * Math.min(1, dt * 3);
       reflector.position.set(px, planeY, pz);
-      uniforms.uReflPlaneY.value = planeY;
+      uniforms.uReflPlaneY.value = off ? -1e6 : planeY; // longe do plano: reflFade zera o reflexo
     },
     // chamado no onBeforeRender das superfícies (depois do reflector já ter renderizado)
     sync() {

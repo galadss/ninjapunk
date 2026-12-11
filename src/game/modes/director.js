@@ -34,6 +34,21 @@ export class ModeDirector {
     this.ledger.clear();
   }
 
+  // ---------- troca de anfitrião ----------
+  // o que o modo lembra vai junto no retrato da sala (o registro de dano usa o relógio do motor)
+  save() {
+    return { time: this.time, ledger: [...this.ledger].map(([v, list]) => [v, list.map((e) => [e.by, e.dmg, e.t])]) };
+  }
+
+  load(o) {
+    this.time = Number(o?.time) || 0;
+    this.ledger.clear();
+    for (const [v, list] of Array.isArray(o?.ledger) ? o.ledger : []) {
+      if (!Array.isArray(list)) continue;
+      this.ledger.set(String(v), list.slice(-32).map(([by, dmg, t]) => ({ by: String(by), dmg: Number(dmg) || 0, t: Number(t) || 0 })));
+    }
+  }
+
   // ---------- dano e abates ----------
   onHurt(victim, by, dmg) {
     if (!by || by === victim || !(dmg > 0)) return;

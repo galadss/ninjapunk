@@ -328,5 +328,11 @@ t('motor de modo: assistência, fim pelo limite, começo espalhado', () => {
   const arr = [...pts.values()];
   for (let i = 0; i < arr.length; i++) for (let j = i + 1; j < arr.length; j++) assert.ok(Math.hypot(arr[i].x - arr[j].x, arr[i].z - arr[j].z) > 40, 'ninguém nasce em cima de ninguém');
   assert.equal(d.state(), null, 'mata-mata não tem objetivo no mapa');
+  d.onHurt('w', 'b', 40);
+  d.onHurt('w', 'c', 60);
+  const d2 = createDirector({ world, seed: 99, rules: d.rules });
+  d2.load(JSON.parse(JSON.stringify(d.save())));
+  d2.tick(2);
+  assert.deepEqual(d2.onKill('w', 'c').assists, ['b'], 'troca de anfitrião mantém o dano recente');
 });
 console.log(`${n} testes ok`);

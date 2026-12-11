@@ -354,7 +354,7 @@ class HostSession {
 
   info() {
     const r = this.room;
-    return { name: r.name, players: [...r.clients.values()].filter((c) => !c.away).length, max: r.rules.maxPlayers, mode: r.rules.mode, phase: r.phase, quick: r.quick, isPublic: r.isPublic, seed: r.seedName };
+    return { name: r.name, players: [...r.clients.values()].filter((c) => !c.away).length, max: r.rules.maxPlayers, mode: r.rules.mode, phase: r.phase, quick: r.quick, isPublic: r.isPublic, seed: r.seedName, watch: r.rules.spectators, specs: r.spectators.size, maxSpecs: r.rules.maxSpectators };
   }
 
   _register() {

@@ -16,6 +16,13 @@ export const GAP_SCALE = param('gap', 'NP_GAP', '__NP_GAP', 1, 0.5, 4);
 export const STREET_SCALE = param('street', 'NP_STREET', '__NP_STREET', 1, 1, 60); // ruas em tamanho real (1x)
 const S = WORLD_SCALE;
 const K = S / 5; // 1 na escala padrão
+// Preset de desempenho. ?perf=mobile = celular (estudo do modo espectador, fase E0): 25 chunks em vez de
+// 49 com neblina um pouco mais densa, sem reflexo no chão nem MSAA, bloom em meia resolução, chuva rala e
+// resolução começando em 1x, caindo até 0,5x se não segurar 30 fps. Qualquer ?perf (até vazio) mostra o
+// painel de medição (src/ui/perfOverlay.js); ?bench faz a câmera dos menus atravessar a cidade.
+export const PERF = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('perf') : null;
+export const MOBILE_PRESET = PERF === 'mobile';
+const M = MOBILE_PRESET;
 
 // Parâmetros globais. Ajuste aqui para trocar desempenho por densidade visual.
 export const CONFIG = {
@@ -26,7 +33,7 @@ export const CONFIG = {
   // segmentos por lado do chunk: células de ~2,5 m com ruas 1x (vielas de 2 m precisam de malha fina
   // para a borda da rua não serrilhar), mais grossas quando as ruas são largas
   terrainRes: Math.min(80, Math.max(32, Math.round(Math.max(64, Math.round((51.2 * S) / 64) * 64) / (2.5 * Math.sqrt(STREET_SCALE))))),
-  viewRadius: 3, // 7x7 = 49 chunks ativos (~3 chunks de visão)
+  viewRadius: M ? 2 : 3, // 7x7 = 49 chunks ativos (~3 chunks de visão); celular 5x5 = 25
   maxInflight: 2, // chunks sendo gerados no worker ao mesmo tempo
   uploadsPerFrame: 2, // chunks prontos enviados à GPU por frame
 
@@ -54,15 +61,20 @@ export const CONFIG = {
     ambSky: [0.03, 0.026, 0.07], // luz que vem do céu poluído (linear)
     ambGround: [0.045, 0.022, 0.03], // rebatimento quente da rua e dos letreiros
   },
-  fogDensity: 0.015 / S, // neblina proporcional à escala (0,003 em 5x)
+  fogDensity: (0.015 / S) * (M ? 1.25 : 1), // neblina proporcional à escala (0,003 em 5x); celular esconde a borda mais perto
   cameraFar: 700 * S * 0.75,
   cameraNear: Math.min(0.6, 0.1 * Math.max(1, S / 5)), // precisão de profundidade em escalas grandes
-  maxPixelRatio: 1.5,
-  reflectionScale: 0.5,
+  maxPixelRatio: M ? 1 : 1.5,
+  dprCap: M ? 1 : Infinity, // teto que as Opções não passam (o padrão delas é 1,5x)
+  minPixelRatio: M ? 0.5 : 0.75, // piso da resolução dinâmica
+  targetFps: M ? 30 : 50, // abaixo disso a resolução dinâmica abaixa
+  reflectionScale: M ? 0 : 0.5, // 0 = sem reflexo no chão
+  msaa: M ? 0 : 4, // amostras do alvo HDR do pós-processamento
+  bloomScale: M ? 0.5 : 1, // resolução do bloom em relação à tela
 
   neonIntensity: 3.0,
   bloom: { strength: 0.75, radius: 0.5, threshold: 1.0 }, // threshold 1: só o que é HDR (neon) brilha
-  rain: { count: 7000, area: 70, height: 50, speed: 36, length: 0.9 },
+  rain: { count: M ? 1500 : 7000, area: 70, height: 50, speed: 36, length: 0.9 },
 
   player: {
     // Super-humano: cada atributo supera o recorde do reino animal (ver README)

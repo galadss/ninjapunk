@@ -25,7 +25,10 @@ export const MAPS = {
 export const MAP_ORDER = ['small', 'medium', 'large', 'infinite'];
 
 export const DURATIONS = [5, 10, 20, 0]; // minutos; 0 = sem fim
-export const DEFAULT_RULES = { mode: 'deathmatch', map: 'infinite', duration: 10, maxPlayers: 16, scoreLimit: 30, autoStart: true, bots: 0 };
+// espectadores: 'off' ninguém assiste · 'link' só quem tem o código · 'public' a sala aparece para assistir
+export const WATCH_MODES = ['off', 'link', 'public'];
+export const MAX_SPECTATORS = 16;
+export const DEFAULT_RULES = { mode: 'deathmatch', map: 'infinite', duration: 10, maxPlayers: 16, scoreLimit: 30, autoStart: true, bots: 0, spectators: 'link', maxSpectators: 8 };
 export const PHASE = { warmup: 'warmup', countdown: 'countdown', match: 'match', results: 'results' };
 export const COUNTDOWN = 8; // s
 export const RESULTS = 12; // s
@@ -82,6 +85,9 @@ export function sanitizeRules(r = {}, prev = null) {
   else if (modeChanged || (!prev && r.scoreLimit == null)) o.scoreLimit = m.scoreLimit;
   if (r.autoStart != null) o.autoStart = !!r.autoStart;
   o.bots = 0;
+  if (WATCH_MODES.includes(r.spectators)) o.spectators = r.spectators;
+  const ms = Number(r.maxSpectators);
+  if (r.maxSpectators != null && Number.isFinite(ms)) o.maxSpectators = Math.min(MAX_SPECTATORS, Math.max(0, Math.round(ms)));
   const fixed = fixCombo(o).rules;
   if (!MAPS[fixed.map]?.ready) fixed.map = 'infinite'; // mapa padrão do modo ainda não pronto
   return fixed;
