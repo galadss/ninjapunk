@@ -20,9 +20,9 @@ export class PerfOverlay {
     const el = (this.el = document.createElement('div'));
     el.id = 'perf';
     el.style.cssText =
-      'position:fixed;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));z-index:9999;' +
-      'font:12px/1.35 ui-monospace,Consolas,monospace;color:#d8f7ff;background:rgba(6,4,16,.78);' +
-      'border:1px solid rgba(0,229,255,.45);border-radius:8px;padding:8px 10px;max-width:min(92vw,360px);' +
+      'position:fixed;top:max(62px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));z-index:9999;' +
+      'font:11px/1.3 ui-monospace,Consolas,monospace;color:#d8f7ff;background:rgba(6,4,16,.78);' +
+      'border:1px solid rgba(0,229,255,.45);border-radius:8px;padding:8px 10px;max-width:min(60vw,330px);' +
       'white-space:pre-wrap;pointer-events:auto;user-select:text;-webkit-user-select:text';
     this.body = document.createElement('div');
     const btn = document.createElement('button');
@@ -45,6 +45,11 @@ export class PerfOverlay {
       setTimeout(() => (btn.textContent = 'copiar'), 1500);
     });
     for (const ev of ['pointerdown', 'mousedown', 'touchstart']) el.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
+    this.mini = false;
+    this.body.addEventListener('click', () => {
+      this.mini = !this.mini;
+      this.shown = 0; // redesenha no próximo quadro
+    });
     el.append(this.body, btn);
     document.body.append(el);
   }
@@ -83,7 +88,9 @@ export class PerfOverlay {
       `chunks ${chunks.active.size} (pendentes ${chunks.pending}) · worker ${chunks.stats.workerMs.toFixed(0)} ms/chunk\n` +
       `GPU ${this.gpu}${mem}\n` +
       `${navigator.userAgent.replace(/^Mozilla\/5\.0 /, '').slice(0, 120)}`;
-    this.body.textContent = this.text;
+    // na tela só o essencial (GPU e navegador vão no texto copiado); um toque minimiza para a linha do fps
+    const lines = this.text.split('\n');
+    this.body.textContent = this.mini ? lines[1] : lines.slice(0, 6).join('\n');
   }
 
   report() {

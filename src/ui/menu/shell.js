@@ -72,8 +72,26 @@ export class Shell {
 
     this.el = document.createElement('div');
     this.el.id = 'shell';
-    this.el.innerHTML = `<div class="sh-bg"></div><div class="sh-body"></div><div class="sh-foot"></div><div class="sh-modal hidden"></div>`;
+    this.el.innerHTML = `<div class="sh-bg"></div><div class="sh-body"></div><div class="sh-foot"></div><div class="sh-modal hidden"></div><button class="sh-fs" data-act="fullscreen" aria-label="Tela cheia" title="Tela cheia"></button>`;
     document.body.appendChild(this.el);
+    // botão de tela cheia no canto (some onde o navegador não deixa, como no iPhone)
+    this.fsBtn = this.el.querySelector('.sh-fs');
+    this.fsOn = false; // no Electron a janela inteira vai para tela cheia (document.fullscreenElement fica vazio)
+    if (!window.__NP_ELECTRON?.fullscreen && !document.fullscreenEnabled) this.fsBtn.hidden = true;
+    const fsSync = () => {
+      const on = this._isFull();
+      this.fsBtn.classList.toggle('on', on);
+      this.fsBtn.setAttribute('aria-label', on ? 'Sair da tela cheia' : 'Tela cheia');
+      this.fsBtn.title = this.fsBtn.getAttribute('aria-label');
+    };
+    document.addEventListener('fullscreenchange', fsSync);
+    // no Electron o F11 também muda a janela: o estado vem do tamanho real dela
+    if (window.__NP_ELECTRON?.fullscreen) window.addEventListener('resize', () => {
+      this.fsOn = Math.abs(window.innerWidth - screen.width) < 2 && Math.abs(window.innerHeight - screen.height) < 2;
+      fsSync();
+    });
+    this._fsSync = fsSync;
+    fsSync();
     this.body = this.el.querySelector('.sh-body');
     this.foot = this.el.querySelector('.sh-foot');
     this.modalEl = this.el.querySelector('.sh-modal');
@@ -89,6 +107,25 @@ export class Shell {
       onLook: (x, dt) => this.screen === 'editor' && this.editor?.spin.nudge(x * 3, dt),
     });
     this.open = false;
+  }
+
+  _isFull() {
+    return window.__NP_ELECTRON?.fullscreen ? this.fsOn : !!document.fullscreenElement;
+  }
+
+  toggleFullscreen() {
+    if (window.__NP_ELECTRON?.fullscreen) {
+      this.fsOn = !this.fsOn;
+      window.__NP_ELECTRON.fullscreen(this.fsOn);
+    } else if (document.fullscreenElement) document.exitFullscreen?.();
+    else {
+      document.documentElement
+        .requestFullscreen?.({ navigationUI: 'hide' })
+        // no celular, tela cheia já trava deitado (onde o navegador deixa)
+        .then(() => matchMedia('(pointer: coarse)').matches && screen.orientation?.lock?.('landscape').catch(() => {}))
+        .catch(() => {});
+    }
+    this._fsSync();
   }
 
   // ---------------- pilha de telas ----------------
@@ -182,7 +219,7 @@ export class Shell {
     return `<div class="sh-title">
       <div class="logo">NINJA<span>PUNK</span></div>
       <div class="tag">cidade infinita</div>
-      <button class="press" data-act="go" data-to="main" data-autofocus>pressione <kbd>Enter</kbd> ou <kbd class="pad">A</kbd> · clique para começar</button>
+      <button class="press" data-act="go" data-to="main" data-autofocus><span class="kb-only">pressione <kbd>Enter</kbd> ou <kbd class="pad">A</kbd> · clique para começar</span><span class="touch-only">toque para começar</span></button>
     </div>`;
   }
 
@@ -375,7 +412,7 @@ export class Shell {
       rows = `${this._row('gfx.renderScale', 'Escala de renderização', pct)}${this._row('gfx.maxDpr', 'Densidade máxima de pixels', (v) => `${v}x`)}${this._row('gfx.dynamicRes', 'Resolução dinâmica (abaixa se o FPS cair)')}${this._row('gfx.bloom', 'Brilho do neon (bloom)')}${this._row('gfx.rain', 'Chuva')}
         <p class="sh-hint">Distância de visão e qualidade da cidade entram com o estudo de iluminação.</p>`;
     else if (t === 'display')
-      rows = `<label class="opt"><span>Tela cheia</span><button class="sh-btn small" data-act="fullscreen">${document.fullscreenElement ? 'Sair da tela cheia' : 'Entrar em tela cheia'}</button></label>
+      rows = `<label class="opt"><span>Tela cheia</span><button class="sh-btn small" data-act="fullscreen">${this._isFull() ? 'Sair da tela cheia' : 'Entrar em tela cheia'}</button></label>
         ${this._row('display.fov', 'Campo de visão', (v) => `${v > 0 ? '+' : ''}${v}°`)}${this._row('display.brightness', 'Brilho', pct)}${this._row('display.hudScale', 'Tamanho do HUD', pct)}${this._row('display.showFps', 'Mostrar FPS e dados técnicos')}${this._row('display.showHelp', 'Mostrar ajuda de teclas')}`;
     else
       rows = `${this._row('input.mouseSens', 'Sensibilidade do mouse', pct)}${this._row('input.invertY', 'Inverter eixo vertical')}${this._row('input.padSens', 'Sensibilidade do analógico', pct)}${this._row('input.vibration', 'Vibração do controle')}
@@ -554,9 +591,7 @@ export class Shell {
       case 'quit':
         return this.confirm('Sair do jogo?', 'O NinjaPunk vai fechar.', 'Sair', () => window.__NP_ELECTRON?.quit(), { danger: true });
       case 'fullscreen':
-        if (window.__NP_ELECTRON?.fullscreen) window.__NP_ELECTRON.fullscreen(!document.fullscreenElement);
-        else if (document.fullscreenElement) document.exitFullscreen?.();
-        else document.documentElement.requestFullscreen?.().catch(() => {});
+        this.toggleFullscreen();
         setTimeout(() => this.screen === 'options' && this.render(), 300);
         return;
     }
