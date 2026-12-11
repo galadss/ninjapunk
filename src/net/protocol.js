@@ -14,7 +14,8 @@
 //   hello   { v, gen, name, profile, token? }         primeira mensagem; token = reconectar
 //   list    {}                                         -> rooms
 //   create  { name?, password?, rules?, public? }      cria sala (e entra)
-//   join    { code?, password? }                       sem code = partida rápida (sala pública)
+//   join    { code?, password?, spectate? }            sem code = partida rápida (sala pública);
+//                                                      spectate = só assistir (não ocupa vaga)
 //   leave   {}
 //   s       { d: packState, i: intent }                20 Hz (d[28] = vida das 4 peças)
 //   profile { profile }                                trocou de personagem na sala
@@ -26,21 +27,26 @@
 //   start / rules { rules } / kick { id }              só o anfitrião
 //   chat    { text }
 //   ping    { c }
+//   (espectador: só ping, list, join, leave e chat; o resto é ignorado)
 // Servidor -> cliente
 //   welcome { id, token, gen }      rooms { rooms }     error { code, msg }
-//   joined  { room, you, players, boxes }
+//   joined  { room, you, players, boxes, spectator? }  spectator: entrou só para assistir
+//   watchers { n }                  quantos assistem (mudou)
 //   player+ { p }  player- { id }  away { id, on }  profile { id, profile }  host { id }
 //   snap    { p: { id: [ { d, i } ... ] } }            estados desde o último tick
 //   hurt    { id, by, dmg, crit, kind, parried, blocked, broke }
 //   kill    { id, by, score }      fx { from, stun }    grant { kind, id, part? }
 //   supply  { ev: [ { type, box, by } ] }
 //   match   { state, timeLeft, scores, winner? }       ciclo: warmup -> countdown -> match -> results
-//   chat    { id, text }           pong { c, s }
+//   chat    { id, text, spec? }    pong { c, s }
+// Espectadores recebem tudo, mas o snap vem a cada SPEC_EVERY ticks (10 Hz) com só o estado mais
+// novo de cada jogador e as intenções do intervalo somadas (mergeIntent): metade da banda.
 export const PROTO = 1;
 export const TICK_HZ = 20;
 export const MAX_PLAYERS = 16;
 export const DEFAULT_PORT = 8787;
 export const RECONNECT_GRACE = 30; // s com a vaga reservada depois de cair
+export const SPEC_EVERY = 2; // ticks entre dois snaps para espectadores (20 Hz / 2 = 10 Hz)
 
 // versão da geração do mundo: quem gera cidade diferente não pode jogar junto
 export function worldGen(cfg) {
@@ -144,6 +150,20 @@ export class IntentAccumulator {
     this.reset();
     return o;
   }
+}
+
+// junta duas intenções empacotadas (a mais nova manda no que é contínuo; apertos somam)
+export function mergeIntent(a, b) {
+  if (!a) return b ?? undefined;
+  if (!b) return a;
+  const o = { ...b };
+  const p = (a.p ?? 0) + (b.p ?? 0);
+  if (p) o.p = p;
+  if (a.r) o.r = 1;
+  if (a.d) o.d = 1;
+  const ab = [...(a.ab ?? []), ...(b.ab ?? [])];
+  if (ab.length) o.ab = ab.slice(0, 6);
+  return o;
 }
 
 export function shortCode(rng = Math.random) {

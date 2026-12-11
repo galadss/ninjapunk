@@ -208,6 +208,12 @@ export class LobbyHub {
           const r = (await this._live(now)).filter((x) => x.quick && !x.goneAt && now - x.beat < STALE && x.players < x.max && !x.password).sort((a, b) => b.players - a.players)[0];
           return reply(m, r ? { t: 'found', code: r.code, host: r.host, gone: false, info: pub(r) } : { t: 'found', none: true });
         }
+        case 'watch': {
+          // assistir sem código: só salas que o anfitrião abriu como públicas para espectadores
+          const now = Date.now();
+          const r = (await this._live(now)).filter((x) => x.watch === 'public' && !x.goneAt && now - x.beat < STALE && x.players > 0 && (x.specs ?? 0) < (x.maxSpecs ?? 8) && !x.password).sort((a, b) => b.players - a.players)[0];
+          return reply(m, r ? { t: 'found', code: r.code, host: r.host, gone: false, info: pub(r) } : { t: 'found', none: true });
+        }
         case 'signal':
         case 'relay': {
           const to = String(m.to ?? '');
@@ -277,11 +283,14 @@ function roomInfo(i = {}) {
     quick: !!i.quick,
     isPublic: i.isPublic !== false,
     seed: clean(i.seed, 32),
+    watch: ['off', 'link', 'public'].includes(i.watch) ? i.watch : 'link', // quem pode assistir
+    specs: Math.max(0, Math.min(64, i.specs | 0)),
+    maxSpecs: Math.max(0, Math.min(16, Number.isFinite(Number(i.maxSpecs)) ? i.maxSpecs | 0 : 8)),
   };
 }
 
 // o que a lista mostra (sem chave nem senha)
-const pub = (r) => ({ code: r.code, name: r.name, players: r.players, max: r.max, mode: r.mode, locked: !!r.password, phase: r.phase, quick: r.quick, seed: r.seed });
+const pub = (r) => ({ code: r.code, name: r.name, players: r.players, max: r.max, mode: r.mode, locked: !!r.password, phase: r.phase, quick: r.quick, seed: r.seed, watch: r.watch ?? 'link', specs: r.specs ?? 0, maxSpecs: r.maxSpecs ?? 8 });
 
 // liga um WebSocketServer (pacote ws) ao lobby
 export function attachLobby(wss, hub) {

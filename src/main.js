@@ -1,5 +1,5 @@
 import { Color, Timer } from 'three';
-import { CONFIG } from './config.js';
+import { CONFIG, PERF } from './config.js';
 import { createRenderer } from './core/renderer.js';
 import { hashString } from './core/prng.js';
 import { createPostProcessing } from './effects/postprocessing.js';
@@ -39,12 +39,14 @@ import { NetClient } from './net/netClient.js';
 import { OnlineSession, lobbyUrl } from './net/p2p.js';
 import { NetGame } from './net/netGame.js';
 import { worldGen } from './net/protocol.js';
+import { PerfOverlay } from './ui/perfOverlay.js';
 
 // ---------- Seed determinística ----------
 const params = new URLSearchParams(location.search);
 const seedParam = params.get('seed') ?? 'ninjapunk';
 // ?mp = partida rápida online · ?room=CÓDIGO (&pw=senha) entra numa sala · ?server=host:porta
 const onlineAtStart = params.has('mp') || params.has('room');
+const BENCH = params.has('bench');
 const seed = /^\d+$/.test(seedParam) ? Number(seedParam) >>> 0 : hashString(seedParam);
 const world = new World(seed); // mesmas camadas do worker, usadas pela física e pelo HUD
 
@@ -88,6 +90,7 @@ const gamepad = new GamepadInput(input);
 const camCtrl = new ThirdPersonCamera(camera);
 const post = createPostProcessing(renderer, scene, camera);
 const hud = new Hud();
+const perf = PERF != null ? new PerfOverlay(renderer, { preset: PERF || 'padrão', bench: BENCH }) : null;
 input.onToggleHud = () => hud.toggle();
 
 // ---------- Personagens e menus ----------
@@ -429,7 +432,7 @@ const vibrate = gamepad.vibrate.bind(gamepad);
 gamepad.vibrate = (...a) => settings.get('input.vibration') && vibrate(...a);
 let basePixelRatio = renderer.getPixelRatio();
 function applyPixelRatio() {
-  basePixelRatio = Math.min(window.devicePixelRatio, settings.get('gfx.maxDpr')) * (settings.get('gfx.renderScale') / 100);
+  basePixelRatio = Math.min(window.devicePixelRatio, settings.get('gfx.maxDpr'), CONFIG.dprCap) * (settings.get('gfx.renderScale') / 100);
   renderer.setPixelRatio(basePixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   post.resize(window.innerWidth, window.innerHeight);
@@ -479,6 +482,12 @@ function frame(ts) {
   const t = timer.getElapsed();
   const p = player.position;
 
+  // ?bench: nos menus o personagem voa em linha reta por cima da cidade (mede geração de chunks em movimento,
+  // como a câmera livre do espectador)
+  if (BENCH && started && !inGame) {
+    p.x += dt * 25;
+    p.y = physics.terrain(p.x, p.z) + 25;
+  }
   chunks.update(p.x, p.z);
   if (!started) {
     // espera os 9 chunks em volta do jogador antes de liberar a física
@@ -579,6 +588,7 @@ function frame(ts) {
 
   renderer.info.reset();
   post.render(dt);
+  perf?.frame({ chunks, renderer, inGame });
   hud.update({ seed: seedParam, chunks, renderer, player, city: region.city });
   adaptResolution();
   input.endFrame();
@@ -633,13 +643,13 @@ function findSpawn(w) {
 let lowSince = null;
 function adaptResolution() {
   const now = performance.now();
-  if (hud.fps >= 50 || !started || !settings.get('gfx.dynamicRes')) {
+  if (hud.fps >= CONFIG.targetFps || !started || !settings.get('gfx.dynamicRes')) {
     lowSince = null;
     return;
   }
   lowSince ??= now;
   const pr = renderer.getPixelRatio();
-  const floor = Math.min(0.75, basePixelRatio);
+  const floor = Math.min(CONFIG.minPixelRatio, basePixelRatio);
   if (now - lowSince > 2500 && pr > floor + 0.01) {
     renderer.setPixelRatio(Math.max(floor, pr - 0.25));
     renderer.setSize(window.innerWidth, window.innerHeight);
