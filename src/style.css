@@ -1,4 +1,9 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0614; }
+/* jogo, não página: clique/duplo clique/arrastar não seleciona texto (azul) nem pisca no toque.
+   Campos de texto (código, senha, nome) continuam editáveis; o painel ?perf é selecionável para copiar. */
+html, body, body * { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+input, textarea, [contenteditable='true'], [contenteditable=''] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+img, canvas { -webkit-user-drag: none; }
 #app, canvas { display: block; width: 100%; height: 100%; }
 #hud {
   position: fixed; top: 14px; left: 14px; pointer-events: none;
