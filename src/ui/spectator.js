@@ -27,7 +27,14 @@ export class Spectator {
     this.hudOn = true;
     this.feed = [];
     this._hudT = 0;
+    // toque (E3): arrastar gira a câmera; na câmera livre, o lado esquerdo de baixo vira um analógico
+    this.touchLook = { dx: 0, dy: 0 };
+    this.joy = { f: 0, r: 0, id: null, x: 0, y: 0 };
+    this.onMenu = null;
+    this.onFullscreen = null;
+    this.wake = null;
     this._ui();
+    this._touch();
   }
 
   // entrou na sala só para assistir; at = onde a câmera livre começa se ainda não há ninguém para seguir
@@ -37,6 +44,8 @@ export class Spectator {
     this.drone.set(at.x, at.y + 30, at.z);
     this.focus.copy(at);
     this.root.style.display = '';
+    this._wakeLock();
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && this._wakeLock());
     const c = net.client;
     c.on('kill', (m) => this._push(m.by ? `${net._name(m.by)} ✕ ${net._name(m.id)}` : `${net._name(m.id)} caiu`, 'kill'));
     c.on('player+', (m) => this._push(`${m.p?.name ?? 'alguém'} entrou`, 'info'));
@@ -51,7 +60,9 @@ export class Spectator {
   }
 
   show(on) {
-    this.root.style.display = on && this.active && this.hudOn ? '' : 'none';
+    // no toque a barra de botões fica sempre (é o único jeito de trazer o painel de volta)
+    this.root.style.display = on && this.active ? '' : 'none';
+    this.root.classList.toggle('bare', !this.hudOn);
   }
 
   // jogadores que dá para assistir (com estado recebido), na ordem em que entraram
@@ -69,6 +80,10 @@ export class Spectator {
     if (!r || r.id === this.targetId) return;
     this.targetId = r.id;
     this.camCtrl.initialized = false; // a câmera pula direto para o novo alvo
+    // começa atrás dele, olhando para onde ele olha (depois o mouse/dedo gira à vontade)
+    this.camCtrl.yaw = r.cam.yaw;
+    this.camCtrl.pitch = Math.max(0.1, r.cam.pitch);
+    this.camCtrl.faceOpen(r.player.position, this.physics);
     if (this.mode === 'free') this.mode = 'follow';
     this._hudT = 1;
   }
@@ -102,6 +117,9 @@ export class Spectator {
     if (inp.takePress('KeyV')) this._setMode(this.mode === 'view' ? 'follow' : 'view');
     if (inp.takePress('KeyF')) this._setMode(this.mode === 'free' ? 'follow' : 'free');
     if (inp.takePress('KeyH')) this.hudOn = !this.hudOn;
+    // arrastar o dedo conta como mouse
+    mouse = { dx: mouse.dx + this.touchLook.dx, dy: mouse.dy + this.touchLook.dy, wheel: mouse.wheel };
+    this.touchLook.dx = this.touchLook.dy = 0;
 
     let t = this.target();
     if (!t && this.mode !== 'free') {
@@ -121,8 +139,8 @@ export class Spectator {
       // drone: WASD/analógico anda para onde olha, Espaço sobe, Ctrl/C desce, Shift acelera
       const fast = inp.down('ShiftLeft', 'ShiftRight') ? 4 : 1;
       const v = 28 * fast * dt;
-      const fw = (inp.down('KeyW') ? 1 : 0) - (inp.down('KeyS') ? 1 : 0) + (inp.stick?.f ?? 0);
-      const rt = (inp.down('KeyD') ? 1 : 0) - (inp.down('KeyA') ? 1 : 0) + (inp.stick?.r ?? 0);
+      const fw = (inp.down('KeyW') ? 1 : 0) - (inp.down('KeyS') ? 1 : 0) + (inp.stick?.f ?? 0) + this.joy.f;
+      const rt = (inp.down('KeyD') ? 1 : 0) - (inp.down('KeyA') ? 1 : 0) + (inp.stick?.r ?? 0) + this.joy.r;
       const up = (inp.down('Space') ? 1 : 0) - (inp.down('ControlLeft', 'ControlRight', 'KeyC') ? 1 : 0);
       const cp = Math.cos(this.pitch);
       _f.set(-Math.sin(this.yaw) * cp, -Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
@@ -147,6 +165,88 @@ export class Spectator {
     return t;
   }
 
+  // a tela não apaga enquanto assiste (celular parado na mesa)
+  async _wakeLock() {
+    try {
+      if (!this.active || this.wake || !navigator.wakeLock) return;
+      this.wake = await navigator.wakeLock.request('screen');
+      this.wake.addEventListener('release', () => (this.wake = null));
+    } catch {
+      /* sem permissão (aba em segundo plano, economia de bateria): tenta de novo ao voltar */
+    }
+  }
+
+  // ---------- toque ----------
+  _touch() {
+    const look = new Map(); // dedos girando a câmera: id -> último x, y
+    const onUi = (e) => e.target instanceof Element && e.target.closest('.sp-touch, .sh, .sh-modal, button');
+    addEventListener(
+      'touchstart',
+      (e) => {
+        if (!this.active || onUi(e)) return;
+        for (const t of e.changedTouches) {
+          // câmera livre: dedo que começa no canto de baixo à esquerda anda (analógico)
+          if (this.mode === 'free' && this.joy.id == null && t.clientX < innerWidth * 0.4 && t.clientY > innerHeight * 0.45) {
+            Object.assign(this.joy, { id: t.identifier, x: t.clientX, y: t.clientY, f: 0, r: 0 });
+            this.elJoy.style.cssText = `display:block;left:${t.clientX}px;top:${t.clientY}px`;
+          } else look.set(t.identifier, [t.clientX, t.clientY]);
+        }
+      },
+      { passive: true },
+    );
+    addEventListener(
+      'touchmove',
+      (e) => {
+        if (!this.active) return;
+        for (const t of e.changedTouches) {
+          if (t.identifier === this.joy.id) {
+            const R = 55;
+            const dx = Math.max(-R, Math.min(R, t.clientX - this.joy.x));
+            const dy = Math.max(-R, Math.min(R, t.clientY - this.joy.y));
+            this.joy.r = dx / R;
+            this.joy.f = -dy / R;
+            this.elKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+            continue;
+          }
+          const l = look.get(t.identifier);
+          if (!l) continue;
+          // um dedo na tela inteira (~360 px) dá meia volta
+          this.touchLook.dx += (t.clientX - l[0]) * 2.4;
+          this.touchLook.dy += (t.clientY - l[1]) * 2.4;
+          l[0] = t.clientX;
+          l[1] = t.clientY;
+        }
+      },
+      { passive: true },
+    );
+    const end = (e) => {
+      for (const t of e.changedTouches) {
+        look.delete(t.identifier);
+        if (t.identifier === this.joy.id) {
+          Object.assign(this.joy, { id: null, f: 0, r: 0 });
+          this.elJoy.style.display = 'none';
+          this.elKnob.style.transform = '';
+        }
+      }
+    };
+    addEventListener('touchend', end, { passive: true });
+    addEventListener('touchcancel', end, { passive: true });
+    // botões da barra de toque
+    this.root.querySelector('.sp-touch').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || !this.active) return;
+      const act = b.dataset.act;
+      if (act === 'prev') this._cycle(-1);
+      else if (act === 'next') this._cycle(1);
+      else if (act === 'mode') this._setMode(this.mode === 'follow' ? 'view' : this.mode === 'view' ? 'free' : 'follow');
+      else if (act === 'hud') {
+        this.hudOn = !this.hudOn;
+        this.root.classList.toggle('bare', !this.hudOn);
+      } else if (act === 'menu') this.onMenu?.();
+      else if (act === 'fs') this.onFullscreen?.();
+    });
+  }
+
   // ---------- HUD ----------
   _ui() {
     const el = document.createElement('div');
@@ -155,6 +255,8 @@ export class Spectator {
     el.innerHTML = `<div class="sp-list"></div>
       <div class="sp-feed"></div>
       <div class="sp-bar"><div class="sp-tag">ESPECTADOR</div><div class="sp-who"></div><div class="sp-hp"><i></i></div><div class="sp-mode"></div></div>
+      <div class="sp-touch"><button data-act="prev" aria-label="jogador anterior">◀</button><button data-act="mode" class="wide">câmera</button><button data-act="next" aria-label="próximo jogador">▶</button><button data-act="hud" aria-label="esconder painel">◐</button><button data-act="fs" aria-label="tela cheia">⛶</button><button data-act="menu" aria-label="menu">☰</button></div>
+      <div class="sp-joy"><i></i></div>
       <div class="sp-keys"><b>Q</b>/<b>E</b> ou <b>1-9</b> troca de jogador · <b>V</b> seguir/visão dele · <b>F</b> câmera livre (WASD, Espaço, Ctrl, Shift) · <b>H</b> esconde · <b>P</b> menu</div>`;
     document.body.appendChild(el);
     this.root = el;
@@ -164,6 +266,11 @@ export class Spectator {
     this.elHp = el.querySelector('.sp-hp i');
     this.elHpBox = el.querySelector('.sp-hp');
     this.elMode = el.querySelector('.sp-mode');
+    this.elJoy = el.querySelector('.sp-joy');
+    this.elKnob = el.querySelector('.sp-joy i');
+    this.elModeBtn = el.querySelector('.sp-touch [data-act="mode"]');
+    // sem API de tela cheia (alguns navegadores de celular), o botão não aparece, como no menu
+    if (!window.__NP_ELECTRON?.fullscreen && !document.fullscreenEnabled) el.querySelector('.sp-touch [data-act="fs"]').hidden = true;
     if (!document.getElementById('spechud-css')) {
       const st = document.createElement('style');
       st.id = 'spechud-css';
@@ -187,6 +294,7 @@ export class Spectator {
     const free = this.mode === 'free' || !t;
     this.elWho.textContent = t && !free ? t.name : this.list().length ? '—' : 'esperando jogadores…';
     this.elMode.textContent = MODE_NAME[free ? 'free' : this.mode];
+    this.elModeBtn.textContent = { follow: 'seguir', view: 'visão dele', free: 'livre' }[free ? 'free' : this.mode];
     this.elHpBox.style.visibility = t && !free ? '' : 'hidden';
     if (t) {
       const f = t.actor.fighter;
@@ -230,6 +338,29 @@ const CSS = `
 .spechud .sp-feed div { padding: 3px 8px; background: rgba(8, 6, 20, 0.6); }
 .spechud .sp-feed .kill { color: #ff6a8a; }
 .spechud .sp-feed .chat { color: #fff; }
-@media (hover: none) and (pointer: coarse) { .spechud .sp-keys { display: none; } }
 @media (max-width: 760px) { .spechud .sp-list { top: auto; bottom: 110px; transform: none; min-width: 150px; } .spechud .sp-keys { white-space: normal; text-align: center; width: 90vw; } }
+@media (hover: none) and (pointer: coarse) { body.spectating #hud { display: none; } }
+.spechud.bare > :not(.sp-touch):not(.sp-joy) { display: none; }
+.spechud .sp-touch { display: none; position: absolute; right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); gap: 6px; pointer-events: auto; }
+.spechud .sp-touch button { min-width: 44px; height: 44px; border-radius: 22px; border: 1px solid rgba(0, 229, 255, 0.45); background: rgba(8, 6, 20, 0.7); color: #cfe9ff; font: 700 16px system-ui, sans-serif; touch-action: manipulation; }
+.spechud .sp-touch button.wide { min-width: 96px; font-size: 12px; letter-spacing: 1px; text-transform: uppercase; color: #00e5ff; }
+.spechud .sp-touch button:active { background: rgba(0, 229, 255, 0.25); }
+.spechud .sp-joy { display: none; position: absolute; width: 110px; height: 110px; margin: -55px 0 0 -55px; border-radius: 50%; border: 2px solid rgba(0, 229, 255, 0.35); background: rgba(8, 6, 20, 0.3); }
+.spechud .sp-joy i { position: absolute; left: 35px; top: 35px; width: 40px; height: 40px; border-radius: 50%; background: rgba(0, 229, 255, 0.5); }
+@media (hover: none) and (pointer: coarse) {
+  .spechud .sp-keys { display: none; }
+  .spechud .sp-touch { display: flex; }
+  .spechud .sp-bar { left: max(10px, env(safe-area-inset-left)); bottom: max(10px, env(safe-area-inset-bottom)); transform: none; gap: 8px; padding: 6px 10px; }
+  .spechud .sp-who { font-size: 14px; min-width: 0; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spechud .sp-hp { width: 70px; }
+  .spechud .sp-tag, .spechud .sp-mode { display: none; }
+  .spechud .sp-list { top: 56px; bottom: auto; transform: none; left: max(8px, env(safe-area-inset-left)); min-width: 0; font-size: 11px; }
+  .spechud .sp-list div { padding: 2px 6px 4px; }
+  .spechud .sp-list span { max-width: 90px; }
+  .spechud .sp-feed { top: 56px; right: max(8px, env(safe-area-inset-right)); font-size: 11px; }
+}
+@media (hover: none) and (pointer: coarse) and (orientation: portrait) {
+  .spechud .sp-bar { bottom: 66px; }
+  .spechud .sp-list { display: none; }
+}
 `;

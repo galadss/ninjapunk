@@ -1223,6 +1223,7 @@ export class CombatSystem {
       : (this.findSpawn?.(a.local ? a.pos : this.local.pos, a.local ? 0 : 25, a.local ? 60 : 45) ?? a.spawnAt);
     a.player.position.copy(p);
     a.player.velocity.set(0, 0, 0);
+    if (a.local) this.camCtrl?.faceOpen?.(p, this.physics);
     a.player.cables.detachAll();
     a.fighter.respawn();
     this._resetKit(a);

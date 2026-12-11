@@ -91,6 +91,7 @@ body.pad-nav kbd:not(.pad) { display: none !important; }
 /* cartões de modo (SP / MP) */
 .sh-modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; max-width: 980px; }
 .sh-modes.wide { grid-template-columns: repeat(2, minmax(280px, 420px)); }
+.sh-modes .sh-mode.span { grid-column: 1 / -1; }
 .sh-mode { display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 18px 20px; background: var(--bg); border: 1px solid var(--line); clip-path: var(--cut); transition: border-color 0.15s, background 0.15s; }
 .sh-mode b { font-size: 22px; letter-spacing: 2px; text-transform: uppercase; color: #fff; }
 .sh-mode small { color: var(--dim); }

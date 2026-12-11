@@ -20,6 +20,7 @@
     "server": "node server/node.js",
     "check:net": "node scripts/check-net.mjs",
     "check:mp": "node scripts/check-mp.mjs",
+    "check:spec": "node scripts/check-spec-touch.mjs",
     "check:menus": "node scripts/check-menus.mjs",
     "check:audio": "node scripts/check-audio.mjs",
     "menus": "node scripts/menu-shots.mjs",
