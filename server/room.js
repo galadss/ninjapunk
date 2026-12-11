@@ -174,6 +174,7 @@ export class Room {
     c.kills = 0;
     c.deaths = 0;
     c.assists = 0;
+    c.team = null; // time da sala anterior não vale aqui
     c.state = null;
     c.pending = [];
     c.joinedAt = this.time;
@@ -210,8 +211,10 @@ export class Room {
     }
     if (!this.clients.delete(c.id)) return;
     c.room = null;
+    const hadTeam = c.team;
+    c.team = null;
     this.broadcast({ t: 'player-', id: c.id, reason });
-    if (c.team) this._assignTeams(true); // o parceiro que ficou sozinho pode juntar com outro sozinho
+    if (hadTeam) this._assignTeams(true); // o parceiro que ficou sozinho pode juntar com outro sozinho
     if (this.host === c) {
       // anfitrião passa para quem está há mais tempo (e não caiu)
       const next = [...this.clients.values()].filter((o) => !o.away).sort((a, b) => a.joinedAt - b.joinedAt)[0] ?? [...this.clients.values()][0] ?? null;

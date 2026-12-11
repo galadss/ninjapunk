@@ -235,6 +235,18 @@ qroom._modeSent = null;
 const ms = await Q[3].wait('mode', (m) => m.s?.teams?.[0]?.[1] === 5, 2000);
 ok(ms && ms.s.teams[0][0] === 'd1' && ms.s.teams[1][1] === 4, 'placar por dupla vai para todos', JSON.stringify(ms?.s));
 ok(qroom.director.winner(qroom.scores(), qroom.players()) === 'd1', 'dupla com mais abates somados vence');
+// quem sai de uma sala de duplas e entra em outra não leva o time junto
+const Q2 = client('Hotel');
+await Q2.ready;
+await Q2.wait('welcome');
+Q2.send({ t: 'create', name: 'Duplas2', rules: { mode: 'duos', autoStart: false } });
+const jq2 = await Q2.wait('joined');
+Q[3].send({ t: 'leave' });
+await sleep(100);
+Q[3].send({ t: 'join', code: jq2.room.code });
+const jq3 = await Q[3].wait('joined', (m) => m.room.code === jq2.room.code);
+ok(jq2?.team === 'd1' && jq3?.team === 'd1', 'trocar de sala não leva o time antigo', `${jq2?.team} ${jq3?.team}`);
+Q2.ws.close();
 for (const q of Q) q.ws.close();
 
 for (const c of [A, B2, C, S1]) c.ws.close();
