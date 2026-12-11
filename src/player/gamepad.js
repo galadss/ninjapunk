@@ -7,7 +7,7 @@
 // Mapa (posição física dos botões):
 //   baixo: pular · direita: esquiva (segurar: agachar/slide) · esquerda: toque alterna pistola/pesada,
 //   segurar recarrega · cima: toque corpo a corpo <-> arma de fogo, segurar linha de balanço
-//   LB/RB ganchos · LT escudo · RT ataque · L3 corrida ninja · R3 trava no alvo (segurar troca o ombro)
+//   LB/RB ganchos · LT escudo (com arma de fogo: mira no ombro) · RT ataque · L3 corrida ninja · R3 trava no alvo (segurar troca o ombro)
 //   L3+R3 juntos: mapa grande (nele o direcional escolhe e o botão de baixo caça)
 //   direcional: habilidades 1-4 · View/Create/−: toque habilidade Z, segurar escalada livre
 //   Menu/Options/+: toque habilidade X, segurar volta ao lobby

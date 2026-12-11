@@ -49,7 +49,7 @@ const PHASE_UI = { warmup: 'aquecendo', countdown: 'começando', match: 'em part
 const KEYS_UI = [
   ['WASD', 'mover'], ['Shift', 'corrida ninja'], ['Espaço', 'pular'], ['Ctrl', 'slide / planar'], ['T', 'escalar'],
   ['Q / E', 'ganchos'], ['R (segurar)', 'linha de balanço'], ['V', 'troca o ombro'], ['Botão esq.', 'ataque (segure: pesado)'],
-  ['Botão dir.', 'escudo / parry'], ['C', 'esquiva'], ['Tab', 'travar alvo'], ['Roda', 'troca de arma'], ['G', 'pistola/pesada (segure: recarrega)'],
+  ['Botão dir.', 'escudo / parry (com arma de fogo: mira no ombro)'], ['C', 'esquiva'], ['Tab', 'travar alvo'], ['Roda', 'troca de arma'], ['G', 'pistola/pesada (segure: recarrega)'],
   ['F', 'corpo a corpo'], ['1 2 3 4', 'habilidades das peças'], ['Z', 'ativa da arma'], ['X', 'acessório'], ['M', 'mapa'], ['J', 'caçar alvo'],
   ['P ou Esc', 'pausa'], ['H', 'esconde a ajuda'],
 ];

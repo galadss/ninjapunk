@@ -22,12 +22,14 @@ export function acao(scene, cam, Q, C) {
   scene.add(pl.group);
   if (pl.fx) scene.add(pl.fx);
   const slot = kind === 'pistola' ? 'sidearm' : kind === 'longa' ? 'longgun' : null;
+  if (slot && Q.get('arma')) { p.gear[slot] = Q.get('arma'); applyAppearance(pl.rig, p, pl.animator); }
   setActiveWeapon(pl.rig, slot);
+  const rl = slot && Q.get('recarga') ? { slot, kind: Q.get('recarga'), t: 0, dur: 1.5 } : null; // recarga em andamento (rp = fração)
   const ay = +(Q.get('ay') || 0.5); // direção do alvo (rad, 0 = frente do corpo)
   const ap = +(Q.get('ap') || 0); // elevação do alvo
   const target = new THREE.Vector3(Math.sin(ay) * 15, 1.4 + Math.tan(ap) * 15, Math.cos(ay) * 15);
   if (slot) {
-    const a = { fighter: { slot, dead: false, reload: null, shieldUp: false, inCombat: true }, aim: target, player: pl, atk: null, chargeT: 0 };
+    const a = { fighter: { slot, dead: false, reload: rl, shieldUp: false, inCombat: true }, aim: target, player: pl, atk: null, chargeT: 0 };
     a.pose = new CombatPose(a);
     pl.combatPose = (rig, dt, mode) => a.pose.apply(rig, dt, mode, ap);
     pl.combatAim = (rig, dt, mode) => a.pose.aim(rig, dt, mode);
@@ -59,6 +61,7 @@ export function acao(scene, cam, Q, C) {
     pl.onGround = st.y <= 0;
     pl.surface = 'terrain';
     phys.gather(0, st.z, 4);
+    if (rl) rl.t = +(Q.get('rp') || 0.4) * rl.dur * Math.min(1, k / 200);
     pl.animator.update(DT, phys, camS);
     if (kind === 'balistico' && k - 240 >= T / DT) break;
   }

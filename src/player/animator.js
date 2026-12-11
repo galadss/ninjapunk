@@ -117,6 +117,7 @@ export class Animator {
     this.leanV = 0;
     this.bank = 0;
     this.spin = 0;
+    this.back = 0; // 0..1: andando de costas (mirando)
     this.prevHeading = 0;
     this.grade = 0;
     this.gaitW = gaitWeights(0);
@@ -249,12 +250,26 @@ export class Animator {
     const k = damp(14, dt);
     // faceYaw (combate: mira, alvo travado) manda no corpo; senão o corpo segue a velocidade
     const faceable = mode !== 'wall' && mode !== 'crawl' && mode !== 'latch' && mode !== 'swing' && mode !== 'hook' && mode !== 'slide';
+    let back = 0;
     if (pl.faceYaw != null && faceable) {
-      pl.heading += wrap(pl.faceYaw - pl.heading) * damp(18, dt);
+      // mirando e andando: o tronco fica na mira e o quadril vira até 60° para o lado do movimento;
+      // para trás o quadril volta para a mira e as pernas andam de costas
+      let target = pl.faceYaw;
+      if (mode === 'ground' && hs > 0.8) {
+        const d = wrap(Math.atan2(v.x, v.z) - pl.faceYaw);
+        const k2 = clamp((hs - 0.8) / 2, 0, 1);
+        if (Math.abs(d) <= 1.95) target += clamp(d, -1.05, 1.05) * k2;
+        else {
+          back = k2;
+          target += clamp(wrap(d - Math.PI), -1.05, 1.05) * k2;
+        }
+      }
+      pl.heading += wrap(target - pl.heading) * damp(18, dt);
     } else if (hs > 0.5 && mode !== 'wall' && mode !== 'crawl' && mode !== 'latch') {
       const diff = wrap(Math.atan2(v.x, v.z) - pl.heading);
       pl.heading += diff * damp(mode === 'slide' || mode === 'roll' ? 20 : 12, dt);
     }
+    this.back += (back - (this.back ?? 0)) * damp(10, dt);
     const yawRate = wrap(pl.heading - this.prevHeading) / dt;
     this.prevHeading = pl.heading;
 
@@ -390,7 +405,7 @@ export class Animator {
         const tYaw = mix(w, (g) => g.thorax.yaw) * D2R * mf * Math.cos(cyc); // tórax gira ao contrário
         this.hipShiftT = mix(w, (g) => g.pelvis.shift) * mf * Math.cos(TAU * (this.phase - 0.25)); // peso sobre o pé de apoio
         set(rig.hips, tilt, pYaw, pRoll, 'XYZ');
-        const lean = mix(w, (g) => g.lean) * D2R * mf + this.lean + slopeLean + land * 0.55;
+        const lean = mix(w, (g) => g.lean) * D2R * mf * (1 - 1.5 * this.back) + this.lean + slopeLean + land * 0.55;
         const sy = (tYaw - pYaw) / 3;
         const sz = (-pRoll * 0.85) / 3;
         set(rig.spine0, lean * 0.4 - tilt, sy, sz, 'XYZ');
@@ -532,7 +547,8 @@ export class Animator {
         spine(0.05 - 0.1 * up);
         // mão do lado da âncora segura a linha; a outra abre para equilíbrio
         _a.copy(cab.swing.anchor).sub(p);
-        const side = _a.dot(_right) >= 0 ? 0 : 1;
+        // com a arma na mão direita, o cabo fica na esquerda
+        const side = pl.gunHand ? 0 : _a.dot(_right) >= 0 ? 0 : 1;
         this.swingHand = side;
         handT[side] = 1;
         const o = A[1 - side];
@@ -985,7 +1001,8 @@ export class Animator {
     const { T, duty } = gaitParams(sp, this.grade);
     const w = this.gaitW;
     const tilt = mix(w, (g) => g.tilt);
-    const shape = clamp((sp - 0.4) / 1.6, 0, 1); // passos lentos: arco simples; rápidos: trajetória humana
+    // passos lentos: arco simples; rápidos: trajetória humana (de costas, sempre o arco simples)
+    const shape = clamp((sp - 0.4) / 1.6, 0, 1) * (1 - (this.back ?? 0));
     const up = surf.kind === 'ground' ? _Y : surf.n;
     const root = this.rig.root;
     if (sp > 0.4) {

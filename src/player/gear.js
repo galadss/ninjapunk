@@ -426,5 +426,7 @@ export function buildMelee(id, m, x) {
   return (WEAPON_BUILD[id] ?? WEAPON_BUILD.katana)(m, x);
 }
 export function buildGun(id, m, x, fallback = 'pulse') {
-  return (GUN_BUILD[id] ?? GUN_BUILD[fallback])(m, x);
+  const g = (GUN_BUILD[id] ?? GUN_BUILD[fallback])(m, x);
+  g.userData.weaponId = GUN_BUILD[id] ? id : fallback; // a mira escolhe a postura por arma
+  return g;
 }

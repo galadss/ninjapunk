@@ -30,13 +30,14 @@ export class ThirdPersonCamera {
     this.sideK = 1;
     this.shoulderK = 1;
     this.combat = 0; // 0..1: aproxima em combate
+    this.ads = 0; // 0..1: mira no ombro (aproxima, desloca para o lado, fecha o FOV)
     this.lockTarget = null; // Vector3 (peito do alvo) ou null
     this.pivot = new Vector3();
   }
 
   applyInput({ dx, dy, wheel }) {
     // travado: o mouse só ajusta um pouco (a câmera segue o alvo)
-    const k = this.lockTarget ? 0.35 : 1;
+    const k = (this.lockTarget ? 0.35 : 1) * (1 - 0.45 * this.ads); // mirando, o mouse fica mais fino
     this.yaw -= dx * 0.0025 * k;
     // sem trava de ângulo: dá para olhar reto para cima e para baixo (para pouco antes dos polos, onde o
     // lookAt perderia o "para cima" e a imagem giraria)
@@ -68,7 +69,7 @@ export class ThirdPersonCamera {
     const v = player.velocity;
     const sp = v.length();
     const kf = Math.min(1, Math.max(0, (sp - 10) / 22));
-    const fovT = (CAM.fov + 14 * kf) * (1 - 0.4 * (this.zoom ?? 0)); // zoom: mira da railgun
+    const fovT = (CAM.fov + 14 * kf * (1 - this.ads)) * (1 - 0.4 * (this.zoom ?? 0)) * (1 - 0.28 * this.ads); // zoom: railgun; ADS
     this.fov += (fovT - this.fov) * (1 - Math.exp(-dt * 4));
     if (this.camera.isPerspectiveCamera && Math.abs(this.camera.fov - this.fov) > 0.05) {
       this.camera.fov = this.fov;
@@ -120,8 +121,8 @@ export class ThirdPersonCamera {
     const rz = -Math.sin(this.yaw);
 
     // ombro: desloca o pivô para o lado, encurtando se houver parede ao lado
-    const want = (this.distance + this.speedDist) * (1 - 0.18 * this.combat);
-    const sh = CAM.shoulder * this.sideK * Math.min(1, want / 4.5);
+    const want = (this.distance + this.speedDist) * (1 - 0.18 * this.combat) * (1 - 0.55 * this.ads);
+    const sh = CAM.shoulder * this.sideK * Math.min(1, want / 4.5 + this.ads) * (1 + 0.35 * this.ads);
     const sgn = Math.sign(sh) || 1;
     const shMax = physics.raycast(st.x, st.y, st.z, rx * sgn, 0, rz * sgn, Math.abs(sh) + 0.3, colliders) - 0.3;
     const shT = Math.max(0, Math.min(Math.abs(sh), shMax)) / Math.max(1e-3, Math.abs(sh));

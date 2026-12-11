@@ -25,6 +25,16 @@ const _S = new Vector3();
 const _S2 = new Vector3();
 const _pole = new Vector3();
 const _Y = new Vector3(0, 1, 0);
+
+// postura por arma (id do catálogo); as outras: pistolas 'iso', armas longas 'shoulder'
+export const STANCE = {
+  revolver: 'weaver', flare: 'weaver', crossbow: 'weaver', disc: 'weaver',
+  taser: 'onehand', needler: 'onehand',
+  minigun: 'hip', flamer: 'hip', laser: 'hip',
+};
+// giro extra do tronco para o lado (rad aprox.) e quanto a boca sobe no recuo
+const BLADE = { iso: 0, weaver: 0.3, onehand: -0.6, shoulder: 0.45, hip: 0.5 };
+const RISE = { iso: 0.28, weaver: 0.34, onehand: 0.42, shoulder: 0.12, hip: 0.06 };
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -194,9 +204,9 @@ export class CombatPose {
   // ---------- mira (IK, roda depois dos limites anatômicos) ----------
   // Arma de fogo na mão: o tronco gira (coluna em três partes) e inclina para o alvo, a cabeça olha
   // para ele e os braços são resolvidos por IK para que o CANO aponte exatamente para o ponto mirado.
-  //  pistola: postura isósceles, braços quase estendidos na linha do queixo, mão de apoio por baixo
-  //  arma longa: coronha no "bolso" do ombro direito, tronco de lado (ombro esquerdo à frente),
-  //  linha de visada na altura da bochecha, mão esquerda no guarda-mão
+  // Postura por arma (STANCE): isósceles, Weaver, uma mão, coronha no ombro ou no quadril.
+  // Recarga: a arma vem para perto do peito, inclinada, e a mão de apoio vai ao pente (ou à célula,
+  // nas armas de energia), ao bolso do cinto e volta. Pendurado no cabo, a arma vai numa mão só.
   // Recuo: a arma volta pelo eixo do cano e a boca sobe; os projéteis saem da boca do cano.
   aim(rig, dt, mode) {
     const a = this.a;
@@ -204,22 +214,29 @@ export class CombatPose {
     const slot = f.slot;
     const w = rig.weapons?.[slot];
     const gunIn = (slot === 'sidearm' || slot === 'longgun') && rig.activeWeapon === slot && w?.main;
-    const modeOk = mode === 'ground' || mode === 'air' || mode === 'slide' || mode === 'ballistic' || mode === 'glide';
-    const reloading = f.reload && f.reload.slot === slot;
-    let want = gunIn && modeOk && !f.dead && !reloading && a.aim.lengthSq() > 0 ? 1 : 0;
+    const cable = mode === 'swing' || mode === 'hook';
+    const modeOk = cable || mode === 'wall' || mode === 'ground' || mode === 'air' || mode === 'slide' || mode === 'ballistic' || mode === 'glide';
+    const rl = f.reload && f.reload.slot === slot ? f.reload : null;
+    let want = gunIn && modeOk && !f.dead && a.aim.lengthSq() > 0 ? 1 : 0;
     // alvo muito atrás (além do giro do tronco) e sem atirar: a arma fica em guarda baixa
-    if (want) {
+    if (want && a.player.faceYaw == null) {
       rig.hips.getWorldQuaternion(_q);
       _F.set(0, 0, 1).applyQuaternion(_q);
-      _D.subVectors(a.aim, a.player.position);
-      const ang = Math.abs(Math.atan2(_F.x * _D.z - _F.z * _D.x, _F.x * _D.x + _F.z * _D.z));
+      rig.chest.getWorldPosition(_C);
+      _D.subVectors(a.aim, _C).normalize();
+      const ang = Math.acos(clamp(_F.dot(_D), -1, 1));
       want *= 1 - clamp((ang - 1.9) / 0.6, 0, 1);
     }
     this.aimW += (want - this.aimW) * Math.min(1, dt * 10);
-    const long = slot === 'longgun';
+    a.player.gunHand = this.aimW > 0.3; // o balanço passa a segurar o cabo com a mão esquerda
     if (gunIn) this._storeMuzzle(w.main);
     else this.muzzleOk = false;
     if (this.aimW < 0.01) return;
+
+    const long = slot === 'longgun';
+    let stance = STANCE[w.main.userData.weaponId] ?? (long ? 'shoulder' : 'iso');
+    if (cable) stance = long ? 'hip' : 'onehand';
+    const support = !f.shieldUp && stance !== 'onehand' && !(cable && long);
 
     const bones = this._bones(rig);
     const saved = (this._saved ??= bones.map(() => new Quaternion()));
@@ -240,14 +257,16 @@ export class CombatPose {
     _R.crossVectors(_D, _Y);
     if (_R.lengthSq() < 1e-6) _R.set(1, 0, 0);
     _R.normalize(); // direita anatômica de quem olha para o alvo
-    _F.copy(_D).addScaledVector(_R, long ? 0.45 : 0.12).normalize(); // de lado com a arma longa
+    // de lado: + = ombro esquerdo à frente (arma longa, Weaver); − = ombro da arma à frente (uma mão)
+    _F.copy(_D).addScaledVector(_R, BLADE[stance]).normalize();
     const spine = [rig.spine0, rig.spine1, rig.chest];
-    const yawErr = clamp(signedAngle(chestFwd(rig.chest, _v), _F, _Uh), -1.15, 1.15);
+    const maxYaw = cable || mode === 'wall' ? 0.7 : 1.15;
+    const yawErr = clamp(signedAngle(chestFwd(rig.chest, _v), _F, _Uh), -maxYaw, maxYaw);
     for (const [i, b] of spine.entries()) rotateWorld(b, _Uh, yawErr * [0.3, 0.3, 0.4][i]);
-    // inclinação: o tronco faz parte do ângulo vertical, os braços o resto
+    // inclinação: o tronco faz parte do ângulo vertical, os braços o resto (no quadril, quase nada)
     rig.chest.getWorldQuaternion(_q);
     _S.set(1, 0, 0).applyQuaternion(_q);
-    const pitchErr = clamp(signedAngle(chestFwd(rig.chest, _v), _F, _S), -0.9, 0.9) * 0.55;
+    const pitchErr = clamp(signedAngle(chestFwd(rig.chest, _v), _F, _S), -0.9, 0.9) * (stance === 'hip' ? 0.25 : 0.55);
     rotateWorld(rig.spine1, _S, pitchErr * 0.45);
     rotateWorld(rig.chest, _S, pitchErr * 0.55);
     // cabeça olha para o alvo
@@ -269,22 +288,33 @@ export class CombatPose {
     const L = rig.arms[0];
     R.upper.getWorldPosition(_S);
     L.upper.getWorldPosition(_S2);
-    if (long) {
+    // pulso a uma fração do alcance a partir do ombro da arma, ao longo da linha P -> alvo
+    const reachFrom = (P, frac) => {
+      _v.subVectors(P, _S);
+      const qd = _v.dot(_D);
+      const r = DIM.arm * frac;
+      const sR = -qd + Math.sqrt(Math.max(0, qd * qd - _v.lengthSq() + r * r));
+      return Math.max(0.25, sR + 0.08);
+    };
+    if (stance === 'shoulder') {
       // coronha no bolso do ombro, linha de visada 7 cm acima (bochecha)
       _P.copy(_S).lerp(_S2, 0.14).addScaledVector(_Y, -0.03);
       _v.copy(_P).addScaledVector(_Y, 0.07);
       _D.subVectors(_T, _v).normalize();
       _G.copy(_P).addScaledVector(_D, Math.max(0.12, -info.minY));
-    } else {
-      // isósceles: entre os ombros, na altura do queixo; braços a ~85% do alcance
-      _P.copy(_S).lerp(_S2, 0.38).addScaledVector(_Y, 0.07);
+    } else if (stance === 'hip') {
+      // no quadril: empunhadura na altura da cintura, à frente do quadril direito
+      _v.set(_D.x, 0, _D.z).normalize();
+      _P.copy(_S).addScaledVector(_Y, -0.42).addScaledVector(_v, 0.22).addScaledVector(_R, 0.02);
       _D.subVectors(_T, _P).normalize();
-      // pulso do braço da arma a 93% do alcance (braço quase estendido, cotovelo destravado)
-      _v.subVectors(_P, _S);
-      const qd = _v.dot(_D);
-      const r = DIM.arm * 0.93;
-      const sR = -qd + Math.sqrt(Math.max(0, qd * qd - _v.lengthSq() + r * r));
-      _G.copy(_P).addScaledVector(_D, Math.max(0.25, sR + 0.08));
+      _G.copy(_P);
+    } else {
+      // isósceles: entre os ombros, na altura do queixo, braços a 93% do alcance; Weaver: mais para o
+      // lado da arma e braço reto; uma mão: na frente do ombro da arma
+      const k = stance === 'iso' ? 0.38 : stance === 'weaver' ? 0.22 : 0.04;
+      _P.copy(_S).lerp(_S2, k).addScaledVector(_Y, stance === 'onehand' ? 0.03 : 0.07);
+      _D.subVectors(_T, _P).normalize();
+      _G.copy(_P).addScaledVector(_D, reachFrom(_P, stance === 'iso' ? 0.93 : 0.97));
     }
     // direção final: da boca (estimada) até o alvo
     _v.copy(_G).addScaledVector(_D, info.maxY);
@@ -292,25 +322,50 @@ export class CombatPose {
     _R.crossVectors(_D, _Y);
     if (_R.lengthSq() < 1e-6) _R.set(1, 0, 0);
     _R.normalize();
-    _U.crossVectors(_R, _D).normalize(); // "cima" da arma
-    // recuo: volta pelo cano e a boca sobe
+    // recuo: volta pelo cano e a boca sobe (uma mão e Weaver sobem mais; no quadril, menos)
     const rk = this.recoil;
     _G.addScaledVector(_D, -rk * (long ? 0.05 : 0.07));
-    const vis = _F.copy(_D).applyAxisAngle(_R, rk * (long ? 0.12 : 0.28));
-    _U.crossVectors(_R, vis).normalize();
+    const vis = _F.copy(_D).applyAxisAngle(_R, rk * RISE[stance]);
+    _U.crossVectors(_R, vis).normalize(); // "cima" da arma
+
+    // ---- recarga: arma perto do peito, cano para cima e inclinada ----
+    let rb = 0;
+    let rp = 0;
+    if (rl) {
+      rp = clamp(rl.t / rl.dur, 0, 1);
+      rb = smooth(clamp(rp / 0.12, 0, 1)) * smooth(clamp((1 - rp) / 0.12, 0, 1));
+    }
+    if (rb > 0) {
+      rig.chest.localToWorld(_P.set(0, 0.12, 0));
+      chestFwd(rig.chest, _v);
+      _P.addScaledVector(_v, 0.3).addScaledVector(_R, 0.05);
+      _G.lerp(_P, rb);
+      _v.set(_v.x, 0, _v.z).normalize().multiplyScalar(0.82).addScaledVector(_Y, 0.57);
+      vis.lerp(_v, rb).normalize();
+      _R.crossVectors(vis, _Y).normalize();
+      _U.crossVectors(_R, vis).normalize().applyAxisAngle(vis, 0.5 * rb); // inclina para mostrar o pente
+      _R.crossVectors(vis, _U).normalize();
+    }
+
     // punho = encaixe da mão (0,-0.08,0.01 no osso da mão) -> alvo do pulso
     _W.copy(_G).addScaledVector(vis, -0.08).addScaledVector(_U, -0.01);
-    _pole.copy(_Y).multiplyScalar(-1).addScaledVector(_R, long ? 0.9 : 0.5);
+    _pole.copy(_Y).multiplyScalar(-1).addScaledVector(_R, stance === 'shoulder' ? 0.9 : stance === 'hip' ? 0.3 : 0.5);
     solveTwoBone(R.upper, R.fore, DIM.upperArm, DIM.foreArm, _W, _pole, -1);
     aimBone(R.hand, vis, _U);
-    // mão de apoio
-    if (!f.shieldUp) {
-      if (long) _W.copy(_G).addScaledVector(vis, clamp(info.maxY * 0.4, 0.16, 0.3)).addScaledVector(_U, -0.07);
+
+    // ---- mão de apoio ----
+    if (rb > 0 && !f.shieldUp) this._reloadHand(rig, L, w.main, info, rl.kind, rp, rb, vis);
+    else if (support) {
+      if (stance === 'shoulder') _W.copy(_G).addScaledVector(vis, clamp(info.maxY * 0.4, 0.16, 0.3)).addScaledVector(_U, -0.07);
+      else if (stance === 'hip') _W.copy(_G).addScaledVector(vis, clamp(info.maxY * 0.45, 0.2, 0.36)).addScaledVector(_U, 0.05);
       else _W.copy(_G).addScaledVector(_R, -0.05).addScaledVector(_U, -0.05).addScaledVector(vis, -0.05);
-      _pole.copy(_Y).multiplyScalar(-1).addScaledVector(_R, long ? -0.7 : -0.6);
+      _pole.copy(_Y).multiplyScalar(-1).addScaledVector(_R, stance === 'shoulder' ? -0.7 : stance === 'weaver' ? -0.2 : -0.6);
       solveTwoBone(L.upper, L.fore, DIM.upperArm, DIM.foreArm, _W, _pole, -1);
-      _v.copy(vis).addScaledVector(_R, long ? 0 : 0.5).normalize();
-      aimBone(L.hand, _v, long ? _S.copy(_R).negate() : _U);
+      _v.copy(vis).addScaledVector(_R, stance === 'shoulder' || stance === 'hip' ? 0 : 0.5).normalize();
+      aimBone(L.hand, _v, stance === 'shoulder' ? _S.copy(_R).negate() : _U);
+    } else if (stance === 'onehand' && !cable && !f.shieldUp) {
+      // braço livre relaxado, um pouco para trás (equilíbrio)
+      setArm(L, [0.2, 0.22, -0.45], 1);
     }
 
     // mistura com a pose de baixo pelo peso da camada
@@ -318,6 +373,34 @@ export class CombatPose {
     if (k < 0.999) bones.forEach((b, i) => b.quaternion.copy(saved[i].slerp(b.quaternion, k)));
     rig.root.updateMatrixWorld(true);
     this._storeMuzzle(w.main);
+  }
+
+  // mão de apoio na recarga. Pente: vai ao encaixe, desce ao bolso do cinto (pente novo) e volta.
+  // Energia (vent): segura a célula atrás do cano, puxa para fora e encaixa de novo.
+  _reloadHand(rig, L, gun, info, kind, p, rb, vis) {
+    rig.root.updateMatrixWorld(true);
+    gun.updateMatrixWorld(true);
+    const vent = kind === 'vent';
+    const well = gun.localToWorld(_P.set(0, vent ? info.maxY * 0.3 : clamp(info.maxY * 0.2, 0.05, 0.12), vent ? -0.08 : 0.09));
+    let x;
+    if (vent) {
+      _S2.copy(well).addScaledVector(_U, 0.2).addScaledVector(_R, -0.1);
+      x = p < 0.3 ? null : p < 0.55 ? smooth((p - 0.3) / 0.25) : p < 0.7 ? 1 : p < 0.88 ? 1 - smooth((p - 0.7) / 0.18) : 0;
+    } else {
+      rig.hips.localToWorld(_S2.set(0.2, -0.02, 0.07)); // bolso do cinto, lado esquerdo
+      x = p < 0.25 ? null : p < 0.48 ? smooth((p - 0.25) / 0.23) : p < 0.56 ? 1 : p < 0.8 ? 1 - smooth((p - 0.56) / 0.24) : 0;
+    }
+    // início: da posição de apoio até o encaixe
+    if (x == null) _W.copy(well);
+    else _W.lerpVectors(well, _S2, x);
+    _W.addScaledVector(_U, -0.04);
+    _pole.copy(_Y).multiplyScalar(-1).addScaledVector(_R, -0.6);
+    // entra e sai suave a partir da pose de apoio atual
+    L.hand.getWorldPosition(_v);
+    const arrive = smooth(clamp(p / 0.2, 0, 1)) * rb;
+    _W.lerpVectors(_v, _W, arrive);
+    solveTwoBone(L.upper, L.fore, DIM.upperArm, DIM.foreArm, _W, _pole, -1);
+    aimBone(L.hand, _v.copy(vis).addScaledVector(_U, -0.6).normalize(), _R);
   }
 
   _bones(rig) {
