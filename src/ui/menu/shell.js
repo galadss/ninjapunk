@@ -35,6 +35,11 @@ const MAIN_ITEMS = [
 const MODES_UI = MODE_ORDER.map((id) => ({ id, name: MODES[id].name, ok: MODES[id].ready }));
 const MAPS_UI = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name, ok: MAPS[id].ready }));
 const PHASE_UI = { warmup: 'aquecendo', countdown: 'começando', match: 'em partida', results: 'resultados' };
+const WATCH_UI = [
+  { id: 'off', name: 'Ninguém' },
+  { id: 'link', name: 'Quem tem o código' },
+  { id: 'public', name: 'Qualquer um' },
+];
 
 const KEYS_UI = [
   ['WASD', 'mover'], ['Shift', 'corrida ninja'], ['Espaço', 'pular'], ['Ctrl', 'slide / planar'], ['T', 'escalar'],
@@ -57,7 +62,7 @@ export class Shell {
     this.selChar = store.activeId;
     this.optTab = 'audio';
     this.rooms = { state: 'idle', list: [], error: '' };
-    this.createForm = { name: '', password: '', public: true, duration: 10, custom: 15, maxPlayers: 8, mode: 'deathmatch', map: 'infinite' };
+    this.createForm = { name: '', password: '', public: true, duration: 10, custom: 15, maxPlayers: 8, mode: 'deathmatch', map: 'infinite', spectators: 'link' };
     this.solo = { seed: game.seedParam, bots: 3 };
 
     this.el = document.createElement('div');
@@ -339,7 +344,11 @@ export class Shell {
       body = `<table class="sh-table"><thead><tr><th>Sala</th><th>Modo</th><th>Jogadores</th><th>Estado</th><th></th></tr></thead><tbody>${r.list
         .map(
           (x) => `<tr><td><b>${esc(x.name)}</b> <small>${esc(x.code)}</small></td><td>${esc(MODES[x.mode]?.name ?? x.mode)}${x.map && MAPS[x.map] ? ` <small>${esc(MAPS[x.map].name)}</small>` : ''}</td><td>${x.players}/${x.max}</td><td>${PHASE_UI[x.phase] ?? esc(x.phase)}${x.locked ? ' · 🔒' : ''}</td>
-          <td><button class="sh-btn small" data-act="room-join" data-code="${esc(x.code)}" data-locked="${x.locked ? 1 : ''}" ${x.players >= x.max ? 'disabled' : ''}>${x.players >= x.max ? 'cheia' : 'Entrar'}</button></td></tr>`,
+          <td class="acts"><button class="sh-btn small" data-act="room-join" data-code="${esc(x.code)}" data-locked="${x.locked ? 1 : ''}" ${x.players >= x.max ? 'disabled' : ''}>${x.players >= x.max ? 'cheia' : 'Entrar'}</button>${
+            x.watch && x.watch !== 'off' && x.players > 0
+              ? ` <button class="sh-btn small ghost" data-act="room-watch" data-code="${esc(x.code)}" data-locked="${x.locked ? 1 : ''}" ${(x.specs ?? 0) >= (x.maxSpecs ?? 8) ? 'disabled' : ''} title="só assistir, sem ocupar vaga">${(x.specs ?? 0) >= (x.maxSpecs ?? 8) ? 'sem lugar' : `Assistir${x.specs ? ` · ${x.specs}` : ''}`}</button>`
+              : ''
+          }</td></tr>`,
         )
         .join('')}</tbody></table>`;
     return `${this._head('Salas abertas', 'salas públicas abertas agora')}
@@ -366,6 +375,7 @@ export class Shell {
         <div class="fld"><span>Mapa</span>${this._seg('create.map', MAPS_UI.map((m) => (m.ok && !modeAllowsMap(f.mode, m.id) ? { ...m, ok: false, why: `${MODES[f.mode].name} não usa este mapa` } : { ...m, ok: !!m.ok })), f.map)}</div>
         <div class="fld"><span>Duração</span>${this._seg('create.duration', durs, f.duration)}
           ${f.duration === 'custom' ? `<label class="inline">minutos <input type="number" min="1" max="120" data-bind="create.custom" value="${f.custom}" /></label>` : ''}</div>
+        <div class="fld"><span>Quem pode assistir</span>${this._seg('create.spectators', WATCH_UI, f.spectators)}</div>
         <div class="fld"><span>Vagas</span><span class="row stepper"><button class="sh-btn small" data-act="cr-max" data-d="-1">−</button><output>${f.maxPlayers}</output><button class="sh-btn small" data-act="cr-max" data-d="1">+</button></span></div>
         ${this.createNotes?.length ? `<p class="sh-hint warn">${this.createNotes.map(esc).join('<br>')}</p>` : ''}
         ${mapWarning(this._createRules()) ? `<p class="sh-hint warn">${esc(mapWarning(this._createRules()))}</p>` : ''}
@@ -378,7 +388,7 @@ export class Shell {
   _createRules() {
     const f = this.createForm;
     const duration = f.duration === 'custom' ? Math.max(1, Math.min(120, Math.round(Number(f.custom) || 15))) : f.duration;
-    return { mode: f.mode, map: f.map, duration, maxPlayers: f.maxPlayers, scoreLimit: f.scoreLimit ?? MODES[f.mode]?.scoreLimit ?? 0 };
+    return { mode: f.mode, map: f.map, duration, maxPlayers: f.maxPlayers, scoreLimit: f.scoreLimit ?? MODES[f.mode]?.scoreLimit ?? 0, spectators: f.spectators ?? 'link' };
   }
 
   _r_code() {
@@ -387,6 +397,8 @@ export class Shell {
         <label>Código da sala<input class="code" data-bind="code.code" maxlength="6" placeholder="ABC123" value="${esc(this.codeForm?.code ?? '')}" spellcheck="false" autocomplete="off" data-autofocus /></label>
         <label>Senha <small>(se a sala tiver)</small><input data-bind="code.password" type="password" maxlength="24" value="${esc(this.codeForm?.password ?? '')}" autocomplete="off" /></label>
         <button class="sh-btn primary big" data-act="code-go">Entrar</button>
+        <button class="sh-btn big" data-act="code-watch">Só assistir</button>
+        <p class="sh-hint">Assistir não ocupa vaga nem precisa de personagem. O link da partida também serve: ninjapunk2.vercel.app/?watch=CÓDIGO</p>
       </div>`;
   }
 
@@ -561,6 +573,17 @@ export class Shell {
         const code = a.dataset.code;
         if (a.dataset.locked) return this._needChar(() => this.prompt('Sala com senha', 'Senha', (pw) => this._online({ code, password: pw }, `Entrando na sala ${code}`), { type: 'password' }));
         return this._needChar(() => this._online({ code }, `Entrando na sala ${code}`));
+      }
+      case 'room-watch': {
+        // espectador: não precisa de personagem nem ocupa vaga
+        const code = a.dataset.code;
+        if (a.dataset.locked) return this.prompt('Sala com senha', 'Senha', (pw) => this._online({ code, password: pw, spectate: true }, `Abrindo a sala ${code}`), { type: 'password' });
+        return this._online({ code, spectate: true }, `Abrindo a sala ${code}`);
+      }
+      case 'code-watch': {
+        const code = (this.codeForm?.code ?? '').trim().toUpperCase();
+        if (!/^[A-Z0-9]{4,6}$/.test(code)) return this.alert('Código inválido', 'O código tem de 4 a 6 letras ou números.');
+        return this._online({ code, password: this.codeForm?.password ?? '', spectate: true }, `Abrindo a sala ${code}`);
       }
       case 'seg': {
         const [obj, key] = a.dataset.bind.split('.');

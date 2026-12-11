@@ -8,6 +8,7 @@ import { World } from '../src/world/terrain/world.js';
 import { CONFIG } from '../src/config.js';
 import { DEFAULT_RULES, MODES, fixCombo, mapWarning, sanitizeRules } from '../src/game/matchRules.js';
 import { createDirector } from '../src/game/modes/director.js';
+import { CombatSystem } from '../src/game/combat/combat.js';
 import { isStreet, pickSpawn } from '../src/game/modes/spawn.js';
 import { ARENA, arenaFor, outside } from '../src/game/modes/arena.js';
 import { mulberry32 } from '../src/core/prng.js';
@@ -360,5 +361,11 @@ t('mapa finito: centro perto de uma fronteira, nascimento e caixas dentro da cú
   for (const b of sd.boxes.values()) assert.ok(outside(ar, b.x, b.z) < 0, 'nenhuma caixa fora');
   d.setRules(sanitizeRules({ map: 'infinite' }, d.rules));
   assert.equal(d.arena, null, 'trocar para infinito tira a cúpula');
+});
+t('cúpula corta o tiro no ponto em que cruza', () => {
+  const cross = CombatSystem.prototype._arenaCross.bind({ arena: { x: 0, z: 0, r: 100 } });
+  assert.equal(cross({ x: 90, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 30, true), 10, 'saindo');
+  assert.equal(cross({ x: 110, y: 0, z: 0 }, { x: -1, y: 0, z: 0 }, 30, false), 10, 'entrando');
+  assert.equal(cross({ x: 90, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 5, true), Infinity, 'não chega na borda');
 });
 console.log(`${n} testes ok`);
