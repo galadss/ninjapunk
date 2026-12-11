@@ -3,12 +3,18 @@
 const KEY = 'ninjapunk.settings.v1';
 
 export const SETTINGS = {
-  // áudio (o jogo ainda não tem som: os valores ficam guardados para quando tiver)
+  // áudio (tudo sintetizado em src/audio/) e acessibilidade auditiva
   'audio.master': { def: 80, min: 0, max: 100, step: 5 },
   'audio.music': { def: 60, min: 0, max: 100, step: 5 },
   'audio.sfx': { def: 80, min: 0, max: 100, step: 5 },
   'audio.voice': { def: 80, min: 0, max: 100, step: 5 },
   'audio.muteUnfocused': { def: true },
+  'audio.dynamic': { def: 1, options: [0, 1, 2] }, // faixa dinâmica: compacta, padrão, ampla
+  'audio.mono': { def: false },
+  'audio.softHighs': { def: false },
+  'audio.tinnitus': { def: true }, // zumbido curto depois de explosão perto
+  'audio.onomato': { def: 1, options: [0, 1, 2] }, // onomatopeias: desligadas, combate, tudo
+  'audio.soundViz': { def: false }, // setas na borda da tela para sons fora de vista
   // gráfico
   'gfx.renderScale': { def: 100, min: 50, max: 100, step: 5 },
   'gfx.maxDpr': { def: 1.5, options: [1, 1.5, 2] },
