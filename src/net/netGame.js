@@ -392,7 +392,9 @@ export class NetGame {
       if ([m.x, m.y, m.z].every(Number.isFinite)) this.pendingSpawn = { x: m.x, y: m.y, z: m.z };
     });
     c.on('mode', (m) => {
+      const prev = this.modeState;
       this.modeState = m.s ?? null;
+      this._hillNews(prev, this.modeState);
     });
     c.on('teams', (m) => {
       this.teams = new Map(Object.entries(m.teams ?? {}));
@@ -555,6 +557,25 @@ export class NetGame {
       a.ally = mine != null && t === mine;
       a.color = a.ally ? COLORS.player : t ? TEAM_COLORS[(parseInt(t.slice(1), 10) || 0) % TEAM_COLORS.length] : COLORS.enemy;
     }
+  }
+
+  // Rei da montanha: avisos quando a colina muda, quando você é o rei e quando contestam
+  _hillNews(a, b) {
+    if (!b?.hill || this.spectator) {
+      this.me.fighter.regenMul = 1;
+      return;
+    }
+    const same = (h, k) => !!h && !!k && h.x === k.x && h.z === k.z;
+    if (b.next && !same(a?.next, b.next)) this.hud.toast('A COLINA MUDA EM 15 s · SIGA O FEIXE ROSA');
+    else if (a?.hill && !same(a.hill, b.hill)) this.hud.toast('NOVA COLINA · SIGA O FEIXE DOURADO');
+    const me = this.client.id;
+    const p = this.me.player.position;
+    const onIt = Math.hypot(p.x - b.hill.x, p.z - b.hill.z) <= b.hill.r && p.y >= b.hill.y - 2;
+    this.me.fighter.regenMul = onIt ? 0.4 : 1; // na colina o escudo volta mais devagar (contra quem acampa)
+    if (b.holder === me && a?.holder !== me) {
+      this.hud.toast('VOCÊ É O REI · +1 PONTO POR SEGUNDO');
+      sfx.emit('pickup', {});
+    } else if (onIt && b.contested && !a?.contested) this.hud.toast('COLINA CONTESTADA · NINGUÉM PONTUA');
   }
 
   _teamName(t) {
@@ -723,7 +744,13 @@ export class NetGame {
     this.elTime.textContent = this.phase === 'countdown' ? Math.ceil(this.timeLeft ?? 0) : fmt(this.timeLeft);
     const all = this.phase === 'results';
     const teamRows = this.modeState?.teams;
-    const rows = Array.isArray(teamRows) && teamRows.length
+    const hill = this.modeState?.hill ? this.modeState : null;
+    const rows = hill
+      ? [
+          `<div class="hill"><b>⛰</b> ${hill.contested ? 'CONTESTADA' : hill.holder ? esc(this._name(hill.holder)) : 'livre'} <span>muda em ${hill.left ?? '—'} s</span></div>`,
+          ...(hill.pts ?? []).slice(0, all ? 16 : 3).map(([id, p], i) => `<div class="${id === this.client.id ? 'me' : ''}"><b>${i + 1}</b> ${esc(this._name(id))} <span>${p} / ${this.room?.rules?.scoreLimit ?? 120}</span></div>`),
+        ]
+      : Array.isArray(teamRows) && teamRows.length
       ? teamRows.slice(0, all ? 8 : 3).map(([t, k], i) => `<div class="${t === this.myTeam ? 'me' : ''}"><b>${i + 1}</b> ${esc(this._teamName(t))} <span>${k}</span></div>`)
       : (this.scores ?? []).slice(0, all ? 16 : 3).map(([id, k, d], i) => `<div class="${id === this.client.id ? 'me' : ''}"><b>${i + 1}</b> ${esc(this._name(id))} <span>${k} / ${d}</span></div>`);
     this.elScore.innerHTML = rows.join('');
@@ -737,6 +764,7 @@ export class NetGame {
 
   dispose() {
     this._setArena(null);
+    this.me.fighter.regenMul = 1;
     this.teams = null;
     this.me.fighter.team = 'player';
     for (const r of this.remotes.values()) r.dispose();

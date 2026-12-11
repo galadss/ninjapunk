@@ -17,6 +17,7 @@ import { createCylinders, createStructures } from './world/render/structures.js'
 import { createTerrainPool } from './world/render/terrainPool.js';
 import { createWater } from './world/render/water.js';
 import { createDome } from './world/render/dome.js';
+import { createHillView } from './world/render/hill.js';
 import { World } from './world/terrain/world.js';
 import { ProfileStore } from './game/profile.js';
 import { computeStats, movementMods } from './game/stats.js';
@@ -151,6 +152,7 @@ const lockVec = new Vector3();
 const supply = new SupplyDirector(world, seed, { scale: CONFIG.worldScale ?? 1 });
 // mapa finito do online: cúpula, círculo no minimapa, chunks longe dela sem gerar, ganchos presos dentro
 const dome = createDome(scene);
+const hillView = createHillView(scene); // Rei da montanha: colina e feixe de luz
 function setArena(a) {
   dome.set(a);
   minimap.arena = a;
@@ -618,6 +620,8 @@ function frame(ts) {
     camCtrl.ads += ((me.ads ? 1 : 0) - camCtrl.ads) * (1 - Math.exp(-dt * 12));
     updateSupply(dt);
     dome.update(dt, p);
+    hillView.update(dt, net?.modeState ?? null, net?.client?.id);
+    minimap.objective = net?.modeState ?? null;
     hunt.update(dt, me);
     combatHud.update(dt, combat, input.device);
     hookInd.update(player.cables, input.device);

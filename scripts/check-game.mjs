@@ -7,10 +7,12 @@ import { PART_LISTS, SupplyDirector, applySupply, partInfo } from '../src/game/s
 import { World } from '../src/world/terrain/world.js';
 import { CONFIG } from '../src/config.js';
 import { DEFAULT_RULES, MODES, fixCombo, mapWarning, sanitizeRules } from '../src/game/matchRules.js';
-import { DUOS, createDirector, pickTeam, switchDirector, teamTotals } from '../src/game/modes/director.js';
+import { DUOS, KingOfHill, createDirector, pickTeam, switchDirector, teamTotals } from '../src/game/modes/director.js';
 import { CombatSystem } from '../src/game/combat/combat.js';
 import { isStreet, pickSpawn } from '../src/game/modes/spawn.js';
 import { ARENA, arenaFor, outside } from '../src/game/modes/arena.js';
+import { HILL, onHill } from '../src/game/modes/hill.js';
+import { generateChunk } from '../src/world/chunkGenerator.js';
 import { mulberry32 } from '../src/core/prng.js';
 import { ATTR_BUDGET, computeStats, defaultProfile, pointsLeft, sanitizeProfile } from '../src/game/stats.js';
 
@@ -392,6 +394,53 @@ t('duplas: times de 2 por ordem de chegada, placar somado, renasce perto do parc
   const back = switchDirector(d, sanitizeRules({ mode: 'deathmatch' }, d.rules));
   assert.equal(back.state(pl, scores), null);
   assert.equal(back.lastHurt('b'), d.lastHurt('b'));
+});
+t('rei da montanha: colina num telhado, só o rei sozinho pontua, muda a cada 90 s', () => {
+  const seed = 31337;
+  const world = new World(seed);
+  const d = createDirector({ world, seed, rules: sanitizeRules({ mode: 'koth', map: 'medium' }) });
+  assert.ok(d instanceof KingOfHill && d.rules.scoreLimit === 120);
+  const pl = (x, y, z, id = 'a', alive = true) => ({ id, x, y, z, alive, team: null });
+  d.step([pl(d.arena.x, 0, d.arena.z)], 0.05, false);
+  const h = d.hill;
+  assert.ok(h && h.y >= HILL.minTop && d.inside(h.x, h.z, 100), `colina num telhado alto dentro da cúpula: ${JSON.stringify(h)}`);
+  // é mesmo um telhado: a caixa mais alta naquele ponto termina na altura da colina
+  const S = CONFIG.chunkSize;
+  const ch = generateChunk(Math.floor(h.x / S), Math.floor(h.z / S), seed);
+  assert.ok(ch.buildings.some((b) => Math.abs(b.y0 + b.h - h.y) < 0.2 && Math.hypot(b.x - h.x, b.z - h.z) < 0.2), 'existe o prédio');
+  const on = pl(h.x + 2, h.y + 0.1, h.z);
+  const off = pl(h.x + 40, h.y, h.z, 'b');
+  for (let i = 0; i < 20; i++) d.step([on, off], 0.25, true);
+  assert.equal(d.points('a'), 5, 'sozinho: 1 ponto por segundo');
+  assert.equal(d.state([on, off]).holder, 'a');
+  for (let i = 0; i < 20; i++) d.step([on, pl(h.x - 3, h.y + 2, h.z, 'b')], 0.25, true);
+  assert.equal(d.points('a'), 5, 'contestada: ninguém pontua');
+  assert.equal(d.state([on]).contested, true);
+  d.step([on, pl(h.x - 3, h.y - 30, h.z, 'b')], 1, true);
+  assert.equal(d.points('a'), 6, 'quem está no andar de baixo não conta');
+  d.step([on, pl(h.x - 3, h.y, h.z, 'b', false)], 1, false);
+  assert.equal(d.points('a'), 6, 'aquecendo não pontua');
+  // aviso 15 s antes e troca aos 90 s, a 300-700 m
+  while (d.hillT + 1 < HILL.period - HILL.warn) d.step([off], 1, false);
+  assert.equal(d.next, null);
+  d.step([off], 1, false);
+  assert.ok(d.next && d.events.some((e) => e.type === 'announce'), 'próxima anunciada');
+  const nx = d.next;
+  const dist = Math.hypot(nx.x - h.x, nx.z - h.z);
+  assert.ok(dist >= HILL.ring[0] && dist <= HILL.ring[1] + S, `próxima a ${Math.round(dist)} m`);
+  const snap = JSON.parse(JSON.stringify(d.save()));
+  while (d.next) d.step([off], 1, false);
+  assert.deepEqual(d.hill, nx, 'virou a colina anunciada');
+  const d2 = createDirector({ world, seed, rules: d.rules });
+  d2.load(snap);
+  assert.equal(d2.points('a'), 6, 'troca de anfitrião mantém os pontos');
+  assert.deepEqual(d2.next, nx);
+  d.pts.set('b', 119.5);
+  assert.equal(d.isOver([], [on]), false);
+  d.pts.set('b', 120);
+  assert.equal(d.isOver([], [on]), true);
+  assert.equal(d.winner([], [on]), 'b', 'quem chegou a 120 vence, mesmo sem estar na lista agora');
+  assert.ok(onHill(h, h.x, h.y + HILL.up - 0.1, h.z) && !onHill(h, h.x + h.r + 0.5, h.y, h.z));
 });
 t('cúpula corta o tiro no ponto em que cruza', () => {
   const cross = CombatSystem.prototype._arenaCross.bind({ arena: { x: 0, z: 0, r: 100 } });
