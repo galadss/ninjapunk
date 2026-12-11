@@ -43,9 +43,10 @@ export class AudioEngine {
       this._build();
     }
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    // os ouvintes de gesto ficam: se o navegador suspender o áudio (aba em segundo plano), o
+    // próximo clique ou tecla religa
     if (!this.ready && this.ctx.state !== 'closed') {
       this.ready = true;
-      for (const ev of ['pointerdown', 'keydown', 'touchstart', 'mousedown']) removeEventListener(ev, this._unlock, { capture: true });
       this.onReady?.();
     }
   }
@@ -186,6 +187,7 @@ export class AudioEngine {
     if (this.focused === on && !force) return;
     this.focused = on;
     if (!this.ctx) return;
+    if (on && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     const mute = !on && this.settings.get('audio.muteUnfocused');
     this.focusGain.gain.setTargetAtTime(mute ? 0 : 1, this.now, 0.15);
   }

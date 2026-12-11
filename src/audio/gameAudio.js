@@ -336,7 +336,9 @@ export class GameAudio {
     for (const a of this.loops.keys()) if (!actors.includes(a)) this._disposeLoops(a);
     for (const a of [...this.prev.keys()]) if (!actors.includes(a)) this.prev.delete(a);
 
-    // laços de arma e transições de estado (recarga, superaquecimento, habilidade pronta)
+    // laços de arma e transições de estado (recarga, superaquecimento, habilidade pronta).
+    // Pausa no solo congela a simulação: os laços somem (no online a partida segue)
+    const frozen = paused && !combat?.net;
     for (const a of actors) {
       const f = a.fighter;
       const w = f.weapon?.();
@@ -344,7 +346,7 @@ export class GameAudio {
       const pos = a.pos;
       const L = this.loops.get(a);
       // minigun girando
-      const spin = w?.mech === 'spin' && f.slot === 'longgun' ? g?.spin ?? 0 : 0;
+      const spin = !frozen && w?.mech === 'spin' && f.slot === 'longgun' ? g?.spin ?? 0 : 0;
       if (spin > 0.02 || L?.spin) {
         const l = this._loop(a, 'spin');
         const k = Math.min(1, spin / (w?.spinUp ?? 0.8));
@@ -355,14 +357,14 @@ export class GameAudio {
       for (const kind of ['beam', 'flame']) {
         const l = L?.[kind];
         if (!l) continue;
-        const on = now - l.last < 0.12 && !f.dead;
+        const on = now - l.last < 0.12 && !f.dead && !frozen;
         l.out.gain.setTargetAtTime(on ? (kind === 'beam' ? 0.06 : 0.3) : 0, now, on ? 0.02 : 0.06);
         if (kind === 'beam' && on && a.laser?.target) l.osc.frequency.setTargetAtTime(880 + 400 * Math.min(1, a.laser.t / 2), now, 0.1);
       }
       // carga do railgun
       if (a.railCharge > 0 || L?.rail) {
         const l = this._loop(a, 'rail');
-        l.out.gain.setTargetAtTime(a.railCharge > 0 ? 0.04 + 0.06 * a.railCharge : 0, now, 0.03);
+        l.out.gain.setTargetAtTime(a.railCharge > 0 && !frozen ? 0.04 + 0.06 * a.railCharge : 0, now, 0.03);
         l.osc.frequency.setTargetAtTime(200 + 1600 * a.railCharge, now, 0.03);
         l.osc2.frequency.setTargetAtTime(100 + 800 * a.railCharge, now, 0.03);
       }
