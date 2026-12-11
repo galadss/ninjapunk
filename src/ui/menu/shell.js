@@ -189,7 +189,7 @@ export class Shell {
   _r_main() {
     return `<div class="sh-main">
       <div class="logo small">NINJA<span>PUNK</span></div>
-      <nav class="sh-list">${MAIN_ITEMS.map((it, i) => `<button class="sh-item" data-act="go" data-to="${it.id}" ${i === 0 ? 'data-autofocus' : ''}><b>${it.name}</b><small>${it.sub}</small></button>`).join('')}</nav>
+      <nav class="sh-list">${MAIN_ITEMS.map((it, i) => `<button class="sh-item" data-act="go" data-to="${it.id}" ${i === 0 ? 'data-autofocus' : ''}><b>${it.name}</b><small>${it.sub}</small></button>`).join('')}${window.__NP_ELECTRON ? '<button class="sh-item" data-act="quit"><b>Sair</b><small>fecha o jogo</small></button>' : ''}</nav>
     </div>${this._heroCard()}`;
   }
 
@@ -551,8 +551,11 @@ export class Shell {
       case 'opt-reset':
         this.settings.reset(`${this.optTab}.`);
         return this.render();
+      case 'quit':
+        return this.confirm('Sair do jogo?', 'O NinjaPunk vai fechar.', 'Sair', () => window.__NP_ELECTRON?.quit(), { danger: true });
       case 'fullscreen':
-        if (document.fullscreenElement) document.exitFullscreen?.();
+        if (window.__NP_ELECTRON?.fullscreen) window.__NP_ELECTRON.fullscreen(!document.fullscreenElement);
+        else if (document.fullscreenElement) document.exitFullscreen?.();
         else document.documentElement.requestFullscreen?.().catch(() => {});
         setTimeout(() => this.screen === 'options' && this.render(), 300);
         return;
