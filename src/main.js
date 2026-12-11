@@ -28,6 +28,7 @@ import { CombatSystem } from './game/combat/combat.js';
 import { Bot } from './game/combat/bots.js';
 import { COLORS } from './game/combat/fx.js';
 import { CombatHud } from './ui/combatHud.js';
+import { HookIndicator } from './ui/hookIndicator.js';
 import { Vector3 } from 'three';
 import { SupplyDirector, applySupply } from './game/supply.js';
 import { SupplyView } from './game/supplyView.js';
@@ -75,6 +76,7 @@ const physics = new Physics(world, chunks);
 
 // ---------- Jogador ----------
 const player = new Player();
+player.cables.probe = true; // indicador dos ganchos ao lado da mira
 scene.add(player.group);
 scene.add(player.fx);
 const spawn = findSpawn(world);
@@ -110,6 +112,7 @@ applyProfile(profile);
 
 // ---------- Combate ----------
 const combatHud = new CombatHud(camera);
+const hookInd = new HookIndicator();
 combat = new CombatSystem({ scene, camera, physics, world, camCtrl, input, gamepad, hud: combatHud, findSpawn: findSpawnNear });
 const me = combat.addActor(player, stats, { local: true, id: 'me', name: profile.name, team: 'player', color: COLORS.player });
 const bots = [];
@@ -467,6 +470,7 @@ function frame(ts) {
   } else if (!inGame) camCtrl.yaw += dt * 0.12; // menus: câmera gira devagar em volta do personagem
   menuFraming(dt);
   combatHud.show(inGame && started);
+  hookInd.show(inGame && started);
   minimap.show(inGame && started);
   net?.show(inGame && started);
   // pausa no solo congela a simulação; no online a partida segue (sem comandos)
@@ -502,6 +506,7 @@ function frame(ts) {
     updateSupply(dt);
     hunt.update(dt, me);
     combatHud.update(dt, combat, input.device);
+    hookInd.update(player.cables, input.device);
   }
   physics.gather(p.x, p.z, camCtrl.distance + 2, camColliders);
   camCtrl.update(dt, p, physics, camColliders, player);
