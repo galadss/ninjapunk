@@ -17,6 +17,7 @@ const _dir = new Vector3();
 const _fwd = new Vector3();
 const _look = new Vector3();
 const _mid = new Vector3();
+const _probe = new Vector3();
 
 export class Cables {
   constructor() {
@@ -26,6 +27,13 @@ export class Cables {
     this.gassing = false;
     this.far = [];
     this.lastMiss = 0;
+    // sonda da mira (só no jogador local, probe = true): diz se cada gancho pegaria onde a mira aponta
+    this.probe = false;
+    this.aim = [0, 1].map(() => ({ ok: false, dist: 0 }));
+    this.probeFar = [];
+    this._probeT = 0;
+    this._probeX = 1e9;
+    this._probeZ = 1e9;
   }
 
   get anyHook() {
@@ -84,6 +92,26 @@ export class Cables {
       }
     }
     if (this.lastMiss > 0) this.lastMiss -= dt;
+    if (this.probe) this._probeAim(dt, p, cam, physics);
+  }
+
+  // a cada frame: testa o raio de cada gancho (mesma conta do disparo); a lista de colisores é
+  // renovada 5x por segundo ou quando o ninja anda 15 m
+  _probeAim(dt, p, cam, physics) {
+    this._probeT -= dt;
+    if (this._probeT <= 0 || Math.hypot(p.x - this._probeX, p.z - this._probeZ) > 15) {
+      physics.gather(p.x, p.z, C.hookRange + 8, this.probeFar);
+      this._probeT = 0.2;
+      this._probeX = p.x;
+      this._probeZ = p.z;
+    }
+    for (let i = 0; i < 2; i++) {
+      const h = this.hooks[i];
+      const a = this.aim[i];
+      const d = this._hookRay(p, cam, physics, h.side, this.probeFar, _probe);
+      a.ok = d > 0;
+      a.dist = d;
+    }
   }
 
   releaseSwing(player, boost) {
@@ -207,8 +235,14 @@ export class Cables {
 
   // gancho: raio pela mira da câmera (com leve abertura para esquerda/direita)
   _aimHook(p, cam, physics, h) {
+    return this._hookRay(p, cam, physics, h.side, this.far, h.anchor) > 0;
+  }
+
+  // raio do gancho do lado `side`; acerto válido grava o ponto em out e devolve a distância do
+  // ninja até ele, senão devolve 0
+  _hookRay(p, cam, physics, side, list, out) {
     cam.lookDir(_look);
-    const a = h.side * C.hookSpread;
+    const a = side * C.hookSpread;
     const c = Math.cos(a);
     const s = Math.sin(a);
     const dx = _look.x * c - _look.z * s;
@@ -219,11 +253,12 @@ export class Cables {
     const ox = cp ? cp.x : p.x;
     const oy = cp ? cp.y : p.y + HOOK_OFF;
     const oz = cp ? cp.z : p.z;
-    const t = physics.raycast(ox, oy, oz, _dir.x, _dir.y, _dir.z, C.hookRange, this.far);
-    if (t >= C.hookRange) return false;
-    h.anchor.set(ox + _dir.x * t, oy + _dir.y * t, oz + _dir.z * t);
+    const t = physics.raycast(ox, oy, oz, _dir.x, _dir.y, _dir.z, C.hookRange, list);
+    if (t >= C.hookRange) return 0;
+    out.set(ox + _dir.x * t, oy + _dir.y * t, oz + _dir.z * t);
     _o.set(p.x, p.y + HOOK_OFF, p.z);
-    return _o.distanceTo(h.anchor) > 2 && _o.distanceTo(h.anchor) < C.hookRange;
+    const d = _o.distanceTo(out);
+    return d > 2 && d < C.hookRange ? d : 0;
   }
 }
 

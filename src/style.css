@@ -322,3 +322,21 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0614; }
 .nethud.results { top: 22%; background: rgba(8, 6, 20, 0.82); padding: 18px 28px; border: 1px solid rgba(0, 229, 255, 0.4); border-radius: 8px; }
 .nethud.results .nh-score { flex-direction: column; gap: 3px; font-size: 15px; text-align: left; min-width: 260px; }
 .nethud.results .nh-score span { float: right; }
+
+/* indicador dos ganchos ao lado da mira (src/ui/hookIndicator.js) */
+.hookind { position: fixed; left: 50%; top: 50%; pointer-events: none; z-index: 6; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.hookind .hk { position: absolute; top: -9px; width: 7px; height: 18px; --c: #ff1fc4; opacity: 0.32; transition: opacity 0.08s; }
+.hookind .hk.r { --c: #ffa020; left: 30px; }
+.hookind .hk.l { right: 30px; }
+.hookind .hk i { position: absolute; inset: 0; border: 2px solid #c8d4e0; }
+.hookind .hk.l i { border-right: none; }
+.hookind .hk.r i { border-left: none; }
+.hookind .hk kbd { position: absolute; top: -15px; width: 14px; font: 9px/12px ui-monospace, monospace; text-align: center; color: #c8d4e0; }
+.hookind .hk.l kbd { right: -2px; } .hookind .hk.r kbd { left: -2px; }
+.hookind .hk span { position: absolute; top: 21px; font-size: 9px; line-height: 11px; white-space: nowrap; color: var(--c); text-shadow: 0 0 4px var(--c); }
+.hookind .hk.l span { right: -2px; } .hookind .hk.r span { left: -2px; }
+.hookind .hk.ok, .hookind .hk.on { opacity: 1; }
+.hookind .hk.ok i { border-color: var(--c); box-shadow: 0 0 6px var(--c); }
+.hookind .hk.ok kbd { color: var(--c); }
+.hookind .hk.on i { border-color: var(--c); background: var(--c); box-shadow: 0 0 8px var(--c); }
+.hookind .hk.on kbd { color: #fff; }
