@@ -11,6 +11,7 @@ const _dir = new Vector3();
 const _pivot = new Vector3();
 const _look = new Vector3();
 const _fwd = new Vector3();
+const PITCH_MAX = 1.55; // ~89°
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 export class ThirdPersonCamera {
@@ -37,7 +38,9 @@ export class ThirdPersonCamera {
     // travado: o mouse só ajusta um pouco (a câmera segue o alvo)
     const k = this.lockTarget ? 0.35 : 1;
     this.yaw -= dx * 0.0025 * k;
-    this.pitch = Math.min(1.35, Math.max(-0.6, this.pitch + dy * 0.0022 * k));
+    // sem trava de ângulo: dá para olhar reto para cima e para baixo (para pouco antes dos polos, onde o
+    // lookAt perderia o "para cima" e a imagem giraria)
+    this.pitch = Math.min(PITCH_MAX, Math.max(-PITCH_MAX, this.pitch + dy * 0.0022 * k));
     if (wheel) this.distance = Math.min(CAM.max, Math.max(CAM.min, this.distance * (1 + wheel * 0.1)));
   }
 

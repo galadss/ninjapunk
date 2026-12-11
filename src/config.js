@@ -93,7 +93,9 @@ export const CONFIG = {
   cables: {
     // alcance acompanha a escala acima de 5x (nunca menor que o original): mesma cobertura de prédios na rua
     swingRange: 80 * Math.max(1, K),
-    hookRange: 100 * Math.max(1, K),
+    // ganchos: 1,8x o alcance antigo (Gio pediu mais distância); limitado ao tamanho do chunk porque só
+    // os colisores do chunk atual e dos vizinhos são consultados
+    hookRange: Math.max(100 * Math.max(1, K), Math.min(180 * Math.max(1, K), Math.max(64, Math.round((51.2 * S) / 64) * 64))),
     hookSpread: 0.07,
     pump: 12,
     reel: 18,
