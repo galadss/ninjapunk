@@ -8,7 +8,8 @@
 // - cada cliente manda no próprio movimento e no próprio lutador (vida, escudo, aparar);
 // - acerto é decidido pela vítima: ela simula os tiros/golpes dos outros e aplica o dano em si
 //   mesma, depois avisa (hurt / kill); o servidor confere distância e ritmo e repassa;
-// - o servidor decide placar, partida, anfitrião e as caixas de suprimento.
+// - o servidor decide placar, partida, anfitrião, as caixas de suprimento, onde cada um nasce
+//   e o objetivo do modo (motor de modo em src/game/modes).
 //
 // Cliente -> servidor
 //   hello   { v, gen, name, profile, token? }         primeira mensagem; token = reconectar
@@ -28,13 +29,16 @@
 //   ping    { c }
 // Servidor -> cliente
 //   welcome { id, token, gen }      rooms { rooms }     error { code, msg }
-//   joined  { room, you, players, boxes }
+//   joined  { room, you, players, boxes, scores, spawn?, mode? }   spawn = onde nascer ao chegar
 //   player+ { p }  player- { id }  away { id, on }  profile { id, profile }  host { id }
 //   snap    { p: { id: [ { d, i } ... ] } }            estados desde o último tick
 //   hurt    { id, by, dmg, crit, kind, parried, blocked, broke }
-//   kill    { id, by, score }      fx { from, stun }    grant { kind, id, part? }
+//   kill    { id, by, score, assists? }  fx { from, stun }  grant { kind, id, part? }
+//   spawn   { x, y, z }                                onde renascer (só para quem vai nascer)
+//   mode    { s }                                      objetivo do modo (zona, colina, núcleos...)
 //   supply  { ev: [ { type, box, by } ] }
-//   match   { state, timeLeft, scores, winner? }       ciclo: warmup -> countdown -> match -> results
+//   match   { state, timeLeft, scores, mode, winner? } ciclo: warmup -> countdown -> match -> results
+//   scores = [[id, abates, mortes, assistências], ...]
 //   chat    { id, text }           pong { c, s }
 export const PROTO = 1;
 export const TICK_HZ = 20;

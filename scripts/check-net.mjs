@@ -96,6 +96,9 @@ ok(!(await A.wait('hurt', () => true, 300)), 'dano de longe demais é recusado')
 B.send({ t: 'kill', by: A.id });
 const k = await A.wait('kill', (m) => m.id === B.id);
 ok(k && k.by === A.id && Array.isArray(k.score), 'morte vira kill no placar', JSON.stringify(k?.score));
+const sp = await B.wait('spawn');
+const spd = sp ? Math.hypot(sp.x - 5, sp.z - 5) : -1;
+ok(sp && spd >= 150 && spd <= 800, 'servidor escolhe onde a vítima renasce, longe de quem está vivo', `${Math.round(spd)} m`);
 B.send({ t: 'fx', to: A.id, stun: 0.7 });
 ok(!!(await A.wait('fx', (m) => m.from === B.id)), 'aparar atordoa o atacante (fx)');
 
@@ -118,9 +121,10 @@ ok(!!(await B2.wait('host', (m) => m.id === B.id)), 'anfitrião sai -> passa par
 const C = client('Charlie');
 await C.ready;
 await C.wait('welcome');
-C.send({ t: 'create', name: 'Treino', password: 'kage', rules: { maxPlayers: 2, autoStart: false } });
+C.send({ t: 'create', name: 'Treino', password: 'kage', rules: { maxPlayers: 2, autoStart: false, mode: 'br', map: 'small' } });
 const jc = await C.wait('joined');
 ok(jc && jc.room.locked && jc.room.max === 2, 'cria sala com senha', jc?.room.code);
+ok(jc && jc.room.rules.mode === 'deathmatch' && jc.room.rules.map === 'infinite' && jc.room.rules.scoreLimit === 30, 'modo e mapa ainda não prontos voltam ao padrão', JSON.stringify(jc?.room.rules));
 A.send({ t: 'join', code: jc.room.code, password: 'errada' });
 ok((await A.wait('error'))?.code === 'password', 'senha errada é recusada');
 A.send({ t: 'join', code: jc.room.code, password: 'kage' });
@@ -132,6 +136,13 @@ const L = await A.wait('rooms');
 ok(L && L.rooms.length >= 1, 'lista de salas', JSON.stringify(L?.rooms.map((r) => [r.code, r.players, r.locked])));
 C.send({ t: 'start' });
 ok(!!(await A.wait('match', (m) => m.state === 'countdown')), 'anfitrião inicia a partida');
+C.send({ t: 's', d: state(40, 40) });
+A.send({ t: 's', d: state(60, 40) });
+const [sa, sc] = await Promise.all([A.wait('spawn', () => true, 11000), C.wait('spawn', () => true, 11000)]);
+const mA = await A.wait('match', (m) => m.state === 'match', 2000);
+const apart = sa && sc ? Math.hypot(sa.x - sc.x, sa.z - sc.z) : -1;
+ok(sa && sc && mA && mA.mode === 'deathmatch', 'partida começa com um ponto de nascer para cada um');
+ok(apart >= 60, 'os pontos do começo ficam separados', `${Math.round(apart)} m`);
 
 for (const c of [A, B2, C]) c.ws.close();
 await srv.close();

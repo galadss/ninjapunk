@@ -1158,7 +1158,11 @@ export class CombatSystem {
   }
 
   _respawn(a) {
-    const p = this.findSpawn?.(a.local ? a.pos : this.local.pos, a.local ? 0 : 25, a.local ? 60 : 45) ?? a.spawnAt;
+    // online o servidor escolhe o ponto (longe de quem está vivo); sem ponto dele, perto de onde morreu
+    const sp = a.local ? this.net?.takeSpawn?.() : null;
+    const p = sp
+      ? new Vector3(sp.x, Math.max(sp.y, this.physics.floorAt(sp.x, sp.z, sp.y + 2).y) + 0.5, sp.z)
+      : (this.findSpawn?.(a.local ? a.pos : this.local.pos, a.local ? 0 : 25, a.local ? 60 : 45) ?? a.spawnAt);
     a.player.position.copy(p);
     a.player.velocity.set(0, 0, 0);
     a.player.cables.detachAll();

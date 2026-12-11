@@ -7,6 +7,7 @@ import { COLORS } from '../game/combat/fx.js';
 import { PARTS } from '../game/combat/fighter.js';
 import { F, IntentAccumulator, TICK_HZ, packState, unpackState, worldGen } from './protocol.js';
 import { CONFIG } from '../config.js';
+import { MODES } from '../game/matchRules.js';
 
 // Multiplayer dentro do jogo: manda o estado do jogador local a 20 Hz, cria um Player + Actor de
 // combate para cada jogador remoto (sem física: posição interpolada ~100 ms atrás, estado do
@@ -267,11 +268,20 @@ export class NetGame {
     this.timeLeft = null;
     this.scores = [];
     this.hostId = null;
+    this.pendingSpawn = null; // ponto de renascer escolhido pelo servidor
+    this.modeState = null; // objetivo do modo (zona, colina, núcleos...), quando o modo tem
     this.stats = { sent: 0, recv: 0 };
     combat.net = this;
     me.netId = null;
     this._ui();
     this._wire();
+  }
+
+  // o combate pede o ponto ao renascer (uma vez só)
+  takeSpawn() {
+    const s = this.pendingSpawn;
+    this.pendingSpawn = null;
+    return s;
   }
 
   get connected() {
@@ -319,6 +329,12 @@ export class NetGame {
     });
     c.on('hurt', (m) => this._hurt(m));
     c.on('kill', (m) => this._kill(m));
+    c.on('spawn', (m) => {
+      if ([m.x, m.y, m.z].every(Number.isFinite)) this.pendingSpawn = { x: m.x, y: m.y, z: m.z };
+    });
+    c.on('mode', (m) => {
+      this.modeState = m.s ?? null;
+    });
     c.on('fx', (m) => {
       const f = this.me.fighter;
       if (m.stun) {
@@ -347,7 +363,7 @@ export class NetGame {
       this.timeLeft = m.timeLeft;
       this.scores = m.scores ?? this.scores;
       if (prev !== m.state) {
-        if (m.state === 'match') this.hud.toast('VALENDO! MATA-MATA');
+        if (m.state === 'match') this.hud.toast(`VALENDO! ${(MODES[m.mode ?? this.room?.rules?.mode]?.name ?? 'Mata-mata').toUpperCase()}`);
         if (m.state === 'results') this.hud.toast(m.winner === c.id ? 'VOCÊ VENCEU!' : `VENCEDOR: ${this._name(m.winner)}`);
         if (m.state === 'match') {
           // partida nova: todo mundo renasce cheio
@@ -400,6 +416,12 @@ export class NetGame {
     this._supply(m.boxes.map((b) => ({ type: 'spawn', box: b })));
     this.me.netId = m.you;
     this.me.fighter.id = m.you;
+    this.modeState = m.mode ?? null;
+    // chegou numa sala com gente jogando: nasce onde o servidor mandou (longe deles)
+    if (m.spawn && !m.resumed) {
+      this.pendingSpawn = m.spawn;
+      this.combat._respawn(this.me);
+    }
     this._afterWelcome = () => this.client.send({ t: 'join', code: room.code });
     this.hud.toast(m.resumed ? 'RECONECTADO' : `SALA ${room.code} · ${m.players.length + 1} jogador(es)`);
     this._banner();
