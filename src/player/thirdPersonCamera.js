@@ -45,6 +45,51 @@ export class ThirdPersonCamera {
     if (wheel) this.distance = Math.min(CAM.max, Math.max(CAM.min, this.distance * (1 + wheel * 0.1)));
   }
 
+  // nasceu (ou renasceu) encostado numa parede: vira a câmera para o lado com mais espaço atrás do
+  // jogador, para ela não começar colada nele. Mantém o ângulo atual se já houver espaço.
+  faceOpen(pos, physics) {
+    const list = physics.gather(pos.x, pos.z, CAM.distance + 2, []);
+    const ox = pos.x;
+    const oy = pos.y + CAM.targetHeight;
+    const oz = pos.z;
+    const cp = Math.cos(this.pitch);
+    const sp = Math.sin(this.pitch);
+    const free = (yaw) => {
+      // do pivô no ombro (como em update) para trás
+      const sh = CAM.shoulder * this.side;
+      const px = ox + Math.cos(yaw) * sh;
+      const pz = oz - Math.sin(yaw) * sh;
+      const side = physics.raycast(ox, oy, oz, Math.cos(yaw) * Math.sign(sh), 0, -Math.sin(yaw) * Math.sign(sh), Math.abs(sh) + 0.3, list);
+      const dx = Math.sin(yaw) * cp;
+      const dz = Math.cos(yaw) * cp;
+      let d = Math.min(physics.raycast(px, oy, pz, dx, sp, dz, CAM.distance, list), physics.raycast(ox, oy, oz, dx, sp, dz, CAM.distance, list));
+      if (side < Math.abs(sh) + 0.3) d = Math.min(d, side * 2);
+      for (let k = 1; k <= 4; k++) {
+        const t = (CAM.distance * k) / 4;
+        if (t > d) break;
+        if (oy + sp * t < physics.terrain(ox + dx * t, oz + dz * t) + 0.4) d = t;
+      }
+      return d;
+    };
+    // e à frente: olhar para uma parede colada também não serve
+    const ahead = (yaw) => physics.raycast(ox, oy, oz, -Math.sin(yaw), 0, -Math.cos(yaw), 20, list);
+    const score = (yaw) => Math.min(free(yaw), CAM.distance) + 0.4 * Math.min(ahead(yaw), 20);
+    if (free(this.yaw) >= CAM.distance - 0.01 && ahead(this.yaw) >= 8) return;
+    let best = this.yaw;
+    let bd = -1;
+    for (let k = 0; k < 16; k++) {
+      const yaw = this.yaw + (k * Math.PI) / 8;
+      const d = score(yaw) - Math.abs(wrap(yaw - this.yaw)) * 0.05; // empate: o mais perto do ângulo atual
+      if (d > bd) {
+        bd = d;
+        best = yaw;
+      }
+    }
+    this.yaw = wrap(best);
+    this.initialized = false;
+    this.currentDistance = CAM.distance;
+  }
+
   toggleShoulder() {
     this.side = -this.side;
   }

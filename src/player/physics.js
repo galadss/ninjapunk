@@ -13,6 +13,8 @@ function local(o, px, pz) {
   return _l;
 }
 
+const _blk = [];
+
 export class Physics {
   constructor(world, chunks) {
     this.world = world;
@@ -32,6 +34,18 @@ export class Physics {
       if (dx * dx + dz * dz < r * r) out.push(o);
     }
     return out;
+  }
+
+  // um corpo em pé em (x, y, z) ficaria dentro de alguma caixa sólida? (escolher onde nascer)
+  blocked(x, y, z, rad = 0.5) {
+    const list = this.gather(x, z, rad + 0.5, _blk);
+    for (const o of list) {
+      if (o.kind === 'ramp') continue;
+      const l = local(o, x, z);
+      if (Math.abs(l.x) > o.hx + rad || Math.abs(l.z) > o.hz + rad) continue;
+      if (o.y0 < y + 1.9 && o.y1 > y + 0.3) return true;
+    }
+    return false;
   }
 
   terrain(x, z) {

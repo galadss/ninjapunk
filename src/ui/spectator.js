@@ -83,6 +83,7 @@ export class Spectator {
     // começa atrás dele, olhando para onde ele olha (depois o mouse/dedo gira à vontade)
     this.camCtrl.yaw = r.cam.yaw;
     this.camCtrl.pitch = Math.max(0.1, r.cam.pitch);
+    this.camCtrl.faceOpen(r.player.position, this.physics);
     if (this.mode === 'free') this.mode = 'follow';
     this._hudT = 1;
   }

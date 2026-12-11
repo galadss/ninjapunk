@@ -382,6 +382,7 @@ function setBots(n) {
 function respawnAt(pos) {
   player.position.set(pos.x, pos.y, pos.z);
   player.velocity.set(0, 0, 0);
+  if (started) camCtrl.faceOpen(player.position, physics);
 }
 
 const shell = new Shell({
@@ -531,6 +532,10 @@ function frame(ts) {
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) ok &&= chunks.isLoaded(p.x + dx * CONFIG.chunkSize, p.z + dz * CONFIG.chunkSize);
     if (ok) {
       started = true;
+      // o traçado das ruas não enxerga pódios e prédios que avançam sobre a calçada: com os chunks
+      // carregados, se o ponto de nascer caiu dentro de uma caixa, procura um livre por perto
+      if (!spectating && physics.blocked(p.x, p.y, p.z)) respawnAt(freeSpotNear(p));
+      camCtrl.faceOpen(p, physics); // nasce olhando para o lado aberto (não com a câmera na parede)
       loading.classList.add('done');
     }
   }
@@ -684,9 +689,31 @@ function findSpawnNear(center, rMin, rMax) {
     const x = center.x + Math.cos(a) * r;
     const z = center.z + Math.sin(a) * r;
     const s = world.sample(x, z);
-    if (s.road.d < s.road.hw - 1 && s.canal < 0.05 && s.energy < 0.05) return new Vector3(x, physics.floorAt(x, z, s.h + 0.5).y, z);
+    if (s.road.d < s.road.hw - 1 && s.canal < 0.05 && s.energy < 0.05) {
+      const y = physics.floorAt(x, z, s.h + 0.5).y;
+      if (i < 70 && physics.blocked(x, y, z)) continue; // dentro de um pódio ou prédio
+      return new Vector3(x, y, z);
+    }
   }
   return new Vector3(center.x, center.y + 0.5, center.z);
+}
+
+// ponto livre mais perto de p numa rua (espiral, sempre o mesmo para a mesma cidade), com folga em volta
+function freeSpotNear(p) {
+  for (let r = 3; r <= 80; r += 3) {
+    const steps = Math.max(6, Math.floor(r));
+    for (let k = 0; k < steps; k++) {
+      const a = (k / steps) * Math.PI * 2;
+      const x = p.x + Math.cos(a) * r;
+      const z = p.z + Math.sin(a) * r;
+      const s = world.sample(x, z);
+      if (!(s.road.d < s.road.hw - 1 && s.canal < 0.05 && s.energy < 0.05)) continue;
+      const y = physics.floorAt(x, z, s.h + 0.5).y;
+      if (physics.blocked(x, y, z, 2)) continue;
+      return new Vector3(x, y, z);
+    }
+  }
+  return findSpawnNear(p, 0, 40);
 }
 
 // Ponto inicial: numa rua, longe de canais e fronteiras
